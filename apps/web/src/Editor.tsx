@@ -70,7 +70,12 @@ function safeUrl(url: string): string | undefined {
     : undefined
 }
 
-function Markdown({ text, onTask }: { text: string; onTask?: (offset: number, checked: boolean) => void }) {
+// Keep checkbox state aligned with the native CLI, including padded and
+// custom one-character markers. Only x/X is complete.
+const taskLine = /^\s*(?:[-*+]|\d{1,9}[.)])\s*\[(?:\s*([^\]\s]?)\s*\](?![([])|\s+\])/
+type TaskChange = (start: number, end: number, marker: string) => void
+
+function Markdown({ text, onTask }: { text: string; onTask?: TaskChange }) {
   const tree = useMemo(() => fromMarkdown(text) as Node, [text])
   function render(node: Node, key: number): ReactNode {
     const children = () => node.children?.map(render)
@@ -95,16 +100,19 @@ function Markdown({ text, onTask }: { text: string; onTask?: (offset: number, ch
       case 'list': return node.ordered ? <ol key={key} start={node.start ?? undefined}>{children()}</ol> : <ul key={key}>{children()}</ul>
       case 'listItem': {
         const start = node.position?.start.offset
-        const task = onTask && start !== undefined && /^([-+*]|\d+[.)])[ \t]+\[([ xX])\](?=[ \t\r\n]|$)/.exec(text.slice(start))
+        const task = onTask && start !== undefined && taskLine.exec(text.slice(start).split('\n', 1)[0])
         if (task && onTask && start !== undefined) {
-          const marker = start + task[0].lastIndexOf('[') + 1
+          const boxStart = task[0].indexOf('[') + 1
+          const boxEnd = task[0].lastIndexOf(']')
+          const markerOffset = task[1] ? boxStart + task[0].slice(boxStart, boxEnd).indexOf(task[1]) : boxStart
+          const markerWidth = boxStart === boxEnd ? 0 : 1
           const paragraph = node.children?.[0]
           const first = paragraph?.children?.[0]
-          const checked = task[2].toLowerCase() === 'x'
-          const label = first?.type === 'text' ? (first.value ?? '').replace(/^\[[ xX]\][ \t]*/, '') : ''
+          const checked = task[1]?.toLowerCase() === 'x'
+          const label = first?.type === 'text' ? (first.value ?? '').replace(/^\[[^\]]*\][ \t]*/, '') : ''
           return <li key={key} className="ose-task">
             <label>
-              <input type="checkbox" checked={checked} onChange={(event) => onTask(marker, event.target.checked)} />
+              <input type="checkbox" checked={checked} onChange={(event) => onTask(start + markerOffset, start + markerOffset + markerWidth, event.target.checked ? 'x' : ' ')} />
               <span>{label}{paragraph?.children?.slice(1).map(render)}</span>
             </label>
             {node.children?.slice(1).map(render)}
@@ -428,8 +436,11 @@ function MarkdownEditor({ path, source, onChange }: { path: string; source: stri
   const [editing, setEditing] = useState(false)
   const isTasks = /\/tasks\.md$/.test(path)
   const tasks = useMemo(() => {
-    const matches = [...source.matchAll(/^\s*(?:[-+*]|\d+[.)])[ \t]+\[([ xX])\](?=[ \t\r\n]|$)/gm)]
-    return { total: matches.length, completed: matches.filter((match) => match[1].toLowerCase() === 'x').length }
+    const matches = source.split('\n').flatMap((line) => {
+      const match = taskLine.exec(line)
+      return match ? [match] : []
+    })
+    return { total: matches.length, completed: matches.filter((match) => match[1]?.toLowerCase() === 'x').length }
   }, [source])
   return <div className="ose-document ose-generic">
     <div className="ose-section-heading">
@@ -439,8 +450,8 @@ function MarkdownEditor({ path, source, onChange }: { path: string; source: stri
     {editing && onChange ? <TextEdit initial={source} label="Document Markdown" close={() => setEditing(false)} change={(text) => {
       onChange(text)
       return true
-    }} /> : <Markdown text={source} onTask={isTasks && onChange ? (offset, checked) => {
-      onChange(source.slice(0, offset) + (checked ? 'x' : ' ') + source.slice(offset + 1))
+    }} /> : <Markdown text={source} onTask={isTasks && onChange ? (start, end, marker) => {
+      onChange(source.slice(0, start) + marker + source.slice(end))
     } : undefined} />}
   </div>
 }
