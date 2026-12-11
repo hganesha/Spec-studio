@@ -308,7 +308,7 @@ function StructuredSpec({ document, baseline, newCapability, commit }: {
   document: Document
   baseline: Document | null
   newCapability: boolean
-  commit: Commit
+  commit?: Commit
 }) {
   const [purposeEditing, setPurposeEditing] = useState(false)
   const [adding, setAdding] = useState(false)
@@ -319,9 +319,9 @@ function StructuredSpec({ document, baseline, newCapability, commit }: {
     {(document.purposeSpan || document.kind !== 'delta' || newCapability) && <section className="ose-purpose">
       <div className="ose-section-heading">
         <h2><BookOpen size={16} /> Purpose</h2>
-        <button type="button" className="ose-icon" title="Edit purpose" aria-label="Edit purpose" onClick={() => setPurposeEditing(true)}><Edit3 size={14} /></button>
+        {commit && <button type="button" className="ose-icon" title="Edit purpose" aria-label="Edit purpose" onClick={() => setPurposeEditing(true)}><Edit3 size={14} /></button>}
       </div>
-      {purposeEditing ? <TextEdit initial={document.purpose ?? ''} label="Capability purpose" close={() => setPurposeEditing(false)}
+      {purposeEditing && commit ? <TextEdit initial={document.purpose ?? ''} label="Capability purpose" close={() => setPurposeEditing(false)}
         change={(text) => commit({ type: 'set-purpose', text })} /> : document.purpose ?
         <Markdown text={document.purpose} /> : <p className="ose-muted">Add the purpose of this capability.</p>}
     </section>}
@@ -330,10 +330,10 @@ function StructuredSpec({ document, baseline, newCapability, commit }: {
         <h2><ListChecks size={17} /> Requirements <span className="ose-count">{document.requirements.length}</span></h2>
         <div className="ose-section-actions">
           {document.requirements.length >= 4 && <label className="ose-filter" title="Filter requirements"><Search size={14} /><input aria-label="Filter requirements" placeholder="Filter" value={query} onChange={(event) => setQuery(event.target.value)} /></label>}
-          <button type="button" className="ose-button" onClick={() => setAdding(true)}><Plus size={15} /> Add requirement</button>
+          {commit && <button type="button" className="ose-button" onClick={() => setAdding(true)}><Plus size={15} /> Add requirement</button>}
         </div>
       </div>
-      {adding && <AddRequirement delta={document.kind === 'delta'} baseline={baseline} commit={commit} close={() => setAdding(false)} />}
+      {adding && commit && <AddRequirement delta={document.kind === 'delta'} baseline={baseline} commit={commit} close={() => setAdding(false)} />}
       {requirements.length ? <RequirementList requirements={requirements} commit={commit} /> : <p className="ose-empty">{query ? 'No requirements match this filter.' : 'No requirement blocks in this file.'}</p>}
     </section>
   </div>
@@ -424,7 +424,7 @@ function Effective({ document, baseline, basePath, onOpen, mode }: {
   </div>
 }
 
-function MarkdownEditor({ path, source, onChange }: { path: string; source: string; onChange: (source: string) => void }) {
+function MarkdownEditor({ path, source, onChange }: { path: string; source: string; onChange?: (source: string) => void }) {
   const [editing, setEditing] = useState(false)
   const isTasks = /\/tasks\.md$/.test(path)
   const tasks = useMemo(() => {
@@ -434,25 +434,25 @@ function MarkdownEditor({ path, source, onChange }: { path: string; source: stri
   return <div className="ose-document ose-generic">
     <div className="ose-section-heading">
       {isTasks ? <h2><ListChecks size={17} /> {tasks.completed} of {tasks.total} tasks completed</h2> : <h2><AlignLeft size={17} /> Document</h2>}
-      <button type="button" className="ose-button" onClick={() => setEditing(true)}><Edit3 size={14} /> Edit Markdown</button>
+      {onChange && <button type="button" className="ose-button" onClick={() => setEditing(true)}><Edit3 size={14} /> Edit Markdown</button>}
     </div>
-    {editing ? <TextEdit initial={source} label="Document Markdown" close={() => setEditing(false)} change={(text) => {
+    {editing && onChange ? <TextEdit initial={source} label="Document Markdown" close={() => setEditing(false)} change={(text) => {
       onChange(text)
       return true
-    }} /> : <Markdown text={source} onTask={isTasks ? (offset, checked) => {
+    }} /> : <Markdown text={source} onTask={isTasks && onChange ? (offset, checked) => {
       onChange(source.slice(0, offset) + (checked ? 'x' : ' ') + source.slice(offset + 1))
     } : undefined} />}
   </div>
 }
 
-function DeltaRenames({ document, commit }: { document: Document; commit: Commit }) {
+function DeltaRenames({ document, commit }: { document: Document; commit?: Commit }) {
   const [adding, setAdding] = useState(false)
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
   const renames = document.renames
   function add(event: FormEvent) {
     event.preventDefault()
-    if (commit({ type: 'add-rename', from, to })) {
+    if (commit?.({ type: 'add-rename', from, to })) {
       setAdding(false)
       setFrom('')
       setTo('')
@@ -461,9 +461,9 @@ function DeltaRenames({ document, commit }: { document: Document; commit: Commit
   return <section className="ose-document ose-renames">
     <div className="ose-section-heading">
       <h2>Renamed requirements <span className="ose-count">{renames.length}</span></h2>
-      <button type="button" className="ose-button" onClick={() => setAdding(true)}><Plus size={14} /> Add rename</button>
+      {commit && <button type="button" className="ose-button" onClick={() => setAdding(true)}><Plus size={14} /> Add rename</button>}
     </div>
-    {adding && <form className="ose-detail-form" onSubmit={add}>
+    {adding && commit && <form className="ose-detail-form" onSubmit={add}>
       <label>Current name<input autoFocus required value={from} onChange={(event) => setFrom(event.target.value)} /></label>
       <label>Proposed name<input required value={to} onChange={(event) => setTo(event.target.value)} /></label>
       <div className="ose-edit-actions">
@@ -473,7 +473,7 @@ function DeltaRenames({ document, commit }: { document: Document; commit: Commit
     </form>}
     {renames.length > 0 && <ul>{renames.map((rename) => <li key={rename.id}>
       <span>{rename.from}</span><ArrowRight size={14} /><strong>{rename.to}</strong>
-      <button type="button" className="ose-icon" title="Remove rename from draft" aria-label={`Remove rename from ${rename.from}`} onClick={() => commit({ type: 'remove-rename', id: rename.id })}><Trash2 size={14} /></button>
+      {commit && <button type="button" className="ose-icon" title="Remove rename from draft" aria-label={`Remove rename from ${rename.from}`} onClick={() => commit({ type: 'remove-rename', id: rename.id })}><Trash2 size={14} /></button>}
     </li>)}</ul>}
   </section>
 }
@@ -485,16 +485,23 @@ export default function Editor(props: EditorProps) {
   return <DocumentEditor key={path} {...props} path={path} isSpec={isSpec} mode={mode} source={source} onChange={onChange} />
 }
 
-function DocumentEditor({ path, isSpec, source, onChange, mode, files, onOpen }: EditorProps & { path: string; isSpec: boolean }) {
+function DocumentEditor({ path, isSpec, file, source, onChange, mode, files, onOpen }: EditorProps & { path: string; isSpec: boolean }) {
   const [deltaMode, setDeltaMode] = useState<'delta' | 'preview' | 'diff'>('delta')
   const [error, setError] = useState<string | null>(null)
-  const document = useMemo(() => isSpec ? parseSpec(source, path) : null, [isSpec, path, source])
+  const lastValid = typeof file.lastValid === 'string' ? file.lastValid : file.lastValid?.source
+  const showingPrevious = file.valid === false && source === file.source && lastValid !== undefined
+  const projection = showingPrevious ? lastValid : source
+  const document = useMemo(() => isSpec ? parseSpec(projection, path) : null, [isSpec, path, projection])
   const capabilityFile = path.match(/^openspec\/changes\/(?:archive\/)?[^/]+\/specs\/(.+)$/)?.[1]
   const basePath = capabilityFile ? `openspec/specs/${capabilityFile}` : undefined
   const baseRevision = files.find((file) => file.path === basePath)?.revision
   const baseline = useBaseline(basePath, baseRevision)
   if (mode === 'source' || !path.endsWith('.md')) return <SourceEditor source={source} onChange={onChange} />
-  if (!document) return <MarkdownEditor path={path} source={source} onChange={onChange} />
+  const previousNote = showingPrevious && <p className="ose-empty" role="status">Showing the last valid revision. Open Source to repair the version on disk.</p>
+  if (!document) return <div className="ose-document">
+    {previousNote}
+    <MarkdownEditor path={path} source={projection} onChange={showingPrevious ? undefined : onChange} />
+  </div>
   const commit: Commit = (command) => {
     try {
       onChange(editSpec(document, command))
@@ -505,7 +512,9 @@ function DocumentEditor({ path, isSpec, source, onChange, mode, files, onOpen }:
       return false
     }
   }
+  const edit = showingPrevious ? undefined : commit
   return <div className="ose-editor">
+    {previousNote}
     {basePath && <div className="ose-delta-tabs" role="group" aria-label="Delta views">
       <button type="button" aria-pressed={deltaMode === 'delta'} onClick={() => setDeltaMode('delta')}><Braces size={15} /> Delta</button>
       <button type="button" aria-pressed={deltaMode === 'preview'} onClick={() => setDeltaMode('preview')}><ArrowUp size={15} /> Effective preview</button>
@@ -513,8 +522,8 @@ function DocumentEditor({ path, isSpec, source, onChange, mode, files, onOpen }:
     </div>}
     {error && <div className="ose-error" role="alert"><span>{error}</span><button className="ose-icon" type="button" aria-label="Dismiss editor error" onClick={() => setError(null)}><X size={15} /></button></div>}
     {deltaMode === 'delta' || !basePath ? <>
-      <StructuredSpec document={document} baseline={baseline.base} newCapability={Boolean(basePath && !baseRevision)} commit={commit} />
-      {document.kind === 'delta' && <DeltaRenames document={document} commit={commit} />}
+      <StructuredSpec document={document} baseline={baseline.base} newCapability={Boolean(basePath && !baseRevision)} commit={edit} />
+      {document.kind === 'delta' && <DeltaRenames document={document} commit={edit} />}
     </> : <Effective document={document} baseline={baseline} basePath={basePath} onOpen={onOpen} mode={deltaMode} />}
   </div>
 }
