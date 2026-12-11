@@ -6,8 +6,8 @@
 | --- | --- | --- |
 | **2.3.0 npm release** | Repository-local specs, changes, archives, schemas, and JSON lifecycle operations | Pinned baseline. The sample's eight capabilities and three active changes pass `validate --all --strict`. The native CLI validates the custom schema and reports its artifact graph. Archive verified in a disposable copy. |
 | **2.3.0 npm release, beta stores** | Registered standalone stores, config-only root pointers, global defaults, and reference stores | Open a standalone store checkout directly as a workspace if it has local specs and changes. Automatic store selection and multi-store links are outside the repository-local compatibility baseline. |
-| **2.x releases other than 2.3.0** | Recognizable repository-local Markdown and YAML can be inspected using Studio's source projection | Use the pinned CLI for lifecycle operations. Other versions' JSON contracts and version-specific behavior are unverified. |
-| **1.x releases** | Standard spec and delta Markdown may carry forward unchanged | Compatibility is unverified. Legacy project files and proposal-embedded formats require native migration or manual review. |
+| **2.2.0 npm release** | Sample passed strict validation, custom schema validation, status, and native archive with all four delta operations. | Sample source is interoperable. Studio still runs its pinned 2.3.0 lifecycle adapter. |
+| **1.16.0 npm release** | Sample passed the same validation, status, and archive checks as 2.2.0. | Sample source is interoperable. Earlier versions and older proposal-embedded formats remain unverified. |
 | **Repository HEAD e6dd0c8** | Official source, tests, bundled schemas, and agent contract | Inspected for architecture and behavior. The npm release validated all 53 planning items at this commit in normal mode. Strict validation flagged seven upstream specifications for descriptions over 500 characters. Both runs used Node 24.22.3. |
 
 The selected workspace had no existing application checkout or reusable editor, graph, or orchestration code. Development uses a dedicated `openspec-studio` repository and isolated implementation worktrees.
