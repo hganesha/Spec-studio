@@ -130,7 +130,7 @@ test('workflow canvas saves an artifact edit in valid native YAML', async ({ pag
   await studio.cli('schema', 'validate', 'release-gated');
 
   await page.getByRole('button', { name: 'Select design', exact: true }).click();
-  await page.getByLabel('Prerequisite', { exact: true }).selectOption('specs');
+  await page.getByRole('combobox', { name: 'Prerequisite', exact: true }).selectOption('specs');
   await page.getByRole('button', { name: 'Add dependency', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Remove dependency specs', exact: true })).toBeVisible();
   await save(page);
@@ -191,5 +191,5 @@ test('traceability resolves and opens native links and Git-pinned code evidence'
   await expect(preview).not.toBeVisible();
 
   await page.getByRole('button', { name: '../../../changes/add-session-revocation/tasks.md', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Add Session Revocation Tasks', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Add Session Revocation Tasks', exact: true, level: 1 })).toBeVisible();
 });
