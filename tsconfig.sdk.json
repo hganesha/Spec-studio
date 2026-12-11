@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "sourceMap": true,
+    "rewriteRelativeImportExtensions": true,
+    "rootDir": ".",
+    "outDir": "./dist-sdk"
+  },
+  "include": ["packages/**/*.ts", "apps/web/src/Editor.tsx", "apps/web/src/Graph.tsx"]
+}
