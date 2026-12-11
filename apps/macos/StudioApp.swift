@@ -42,7 +42,7 @@ final class StudioApp: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         }
         let inherited = ProcessInfo.processInfo.environment
         let path = ["/opt/homebrew/bin", "/usr/local/bin", inherited["PATH"] ?? "/usr/bin:/bin"].joined(separator: ":")
-        let env = inherited.merging(["PATH": path, "STUDIO_HOST": "127.0.0.1", "PORT": "0"]) { _, value in value }
+        let env = inherited.merging(["PATH": path, "STUDIO_HOST": "127.0.0.1", "PORT": "38571"]) { _, value in value }
         server.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         server.arguments = ["node", resources.appendingPathComponent("apps/server/server.ts").path, repository ?? "--demo"]
         server.currentDirectoryURL = resources

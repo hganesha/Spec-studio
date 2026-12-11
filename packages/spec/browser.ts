@@ -15,3 +15,5 @@ export function parseSpec(source: string, path: string): SpecDocument {
 export function applyDelta(base: SpecDocument | null, delta: SpecDocument): EffectiveSpec {
   return applyProjectionDelta(base, delta, parseSpec);
 }
+export { archiveRevisions, archiveRevisionsMatch } from './archive-plan.ts';
+export type { ArchiveRevision } from './archive-plan.ts';

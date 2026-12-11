@@ -36,6 +36,7 @@ export interface WorkspaceData {
   worktree?: string
   cliVersion?: string
   demo?: boolean
+  overlaps?: { capability: string; requirement: string; changes: { id: string; path: string; operation: string }[] }[]
   files: FileMeta[]
   activity: Activity[]
 }

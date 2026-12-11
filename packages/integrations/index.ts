@@ -83,9 +83,12 @@ export async function archiveChange(root: string, name: string): Promise<NativeR
   await assertLocalPlanningHome(root);
   const checked = await validateNative(root, `openspec/changes/${name}/proposal.md`);
   if (!checked.ok) return checked;
-  const tasks = await readFile(join(root, 'openspec', 'changes', name, 'tasks.md'), 'utf8')
-    .catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
-  if (/^\s*[-+*]\s+\[(?!\s*x\s*\])[^\]\r\n]*\]/imu.test(tasks)) {
+  const index = await runNative(root, ['list', '--json']);
+  if (!index.ok) return index;
+  const changes = (index.data as { changes?: { name: string; completedTasks: number; totalTasks: number }[] } | undefined)?.changes;
+  const change = changes?.find(item => item.name === name);
+  if (!change) return { ok: false, output: 'Could not read native task progress for this change.' };
+  if (change.completedTasks < change.totalTasks) {
     return { ok: false, output: 'Complete the remaining tasks before archiving this change.' };
   }
   return runNative(root, ['archive', '--yes', '--json', '--', name]);

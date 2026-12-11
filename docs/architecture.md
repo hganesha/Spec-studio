@@ -1,6 +1,6 @@
 # Architecture
 
-Studio has a React client, a repository-scoped Fastify service, browser-safe Markdown and YAML projections, and a Node workspace SDK. HTTP and stdio MCP share the workspace engine and native CLI adapter. The macOS development app loads the same UI and runs the service on a dynamically selected loopback port.
+Studio has a React client, a repository-scoped Fastify service, browser-safe Markdown and YAML projections, and a Node workspace SDK. HTTP and stdio MCP share the workspace engine and native CLI adapter. The macOS development app loads the same UI and runs the service on a dedicated loopback port.
 
 ## Source and identity
 
@@ -25,7 +25,7 @@ Writes serialize through a worktree lease, check the branch and expected hash, s
 | POST `/api/merge` | Preview the merged source and conflicts from `{base, ours, theirs}`. |
 | POST `/api/validate` | Run native validation with optional `path` and `strict` properties. |
 | POST `/api/change` | Create a native change using `{name, branch, schema?}`. |
-| POST `/api/archive` | Archive a validated, complete change using `{change, branch}`. |
+| POST `/api/archive` | Archive a validated, complete change using `{change, branch, revisions}`. |
 | POST `/api/work-packet` | Return an immutable snapshot from `{paths, branch}`. |
 | GET `/api/history`, `/api/schemas`, `/api/traceability` | Inspect Git history, workflow discovery and source references. |
 | GET `/api/search?q=…` | Search cached native source. |

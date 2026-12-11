@@ -26,6 +26,11 @@ export interface WorkspaceOptions {
   stateDir?: string;
 }
 
+interface LockedWorkspace {
+  read(path: string): FileSnapshot | null;
+  list(): Promise<FileSnapshot[]>;
+}
+
 async function git(root: string, ...args: string[]): Promise<string | null> {
   try {
     const result = await runFile('git', ['-C', root, ...args], { timeout: 5000, windowsHide: true });
@@ -144,7 +149,7 @@ export class Workspace extends EventEmitter<{ activity: [activity: Activity] }> 
   }
 
   /** Uses the same worktree lease as Studio writes. Intended for direct native CLI calls. */
-  async runExclusive<T>(action: (context: WorkspaceContext) => Promise<T>, branch?: string): Promise<T> {
+  async runExclusive<T>(action: (context: WorkspaceContext, files: LockedWorkspace) => Promise<T>, branch?: string): Promise<T> {
     return this.enqueue(async () => {
       const context = await this.refreshContext();
       if (branch !== undefined && branch !== context.branch) {
@@ -158,7 +163,18 @@ export class Workspace extends EventEmitter<{ activity: [activity: Activity] }> 
           throw new ConflictError('The Git context changed before the operation started', undefined, latest);
         }
         this.recover(context);
-        return await action(context);
+        return await action(context, {
+          read: path => this.refresh(path, true),
+          list: async () => {
+            await this.scan(true);
+            const current = await this.gitContext();
+            this.ensureGitIdle(current);
+            if (!contextsEqual(current, context)) {
+              throw new ConflictError('The Git context changed while reading source', undefined, current);
+            }
+            return this.list();
+          },
+        });
       } finally {
         release();
         try {

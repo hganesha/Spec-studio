@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { linkSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
+import { linkSync, mkdirSync, readFileSync, renameSync, rmdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   absolutePath, fsyncDirectory, hasCode, readDiskFile, removeFile, revision, stageFile, verifyDiskFile, writeStage, writeState,
@@ -51,6 +51,7 @@ function isAlive(pid: number): boolean {
 /** Studio clients cooperate through a per-worktree lease; native tools can remain independent. */
 export function takeLease(directory: string): () => void {
   const path = join(directory, 'writer.lock');
+  const reclaim = join(directory, 'writer-reclaim');
   const claim = JSON.stringify({ pid: process.pid, token: randomUUID() });
   const temporary = stageFile(path, claim);
   try {
@@ -70,7 +71,17 @@ export function takeLease(directory: string): () => void {
             !Number.isSafeInteger(owner.pid) || owner.pid <= 0 || isAlive(owner.pid)) {
           throw new ConflictError('Another Studio process is writing to this worktree');
         }
-        if (readFileSync(path, 'utf8') === existing) removeFile(path);
+        try {
+          mkdirSync(reclaim, { mode: 0o700 });
+        } catch (reclaimError) {
+          if (hasCode(reclaimError, 'EEXIST')) throw new ConflictError('A Studio writer lease is being recovered');
+          throw reclaimError;
+        }
+        try {
+          if (readFileSync(path, 'utf8') === existing) removeFile(path);
+        } finally {
+          rmdirSync(reclaim);
+        }
       }
       try {
         linkSync(temporary, path);

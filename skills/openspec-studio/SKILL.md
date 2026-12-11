@@ -13,7 +13,7 @@ Use `edit_requirement` for local body, name, or scenario edits. Requirement IDs 
 
 On conflict, fetch the current branch and source. Pass the source previously read, the intended edit, and the current source to `merge`. Review conflict details and write the resolved source using the new revision. Keep the original draft until the write succeeds and re-read after a branch change.
 
-Use `validate` with strict mode for native release validation. For a complete, explicitly approved change, use `archive`. This updates main specifications and moves the change into native history. Read the CLI result and review the Git diff.
+Use `validate` with strict mode for native release validation. For a complete change, use `archive_plan` to collect the reviewed revisions. Pass those revisions to `archive` after explicit approval. This updates main specifications and moves the change into native history. Read the CLI result and review the Git diff.
 
 Call `work_packet` when delegating. Pass along its ID, Git HEAD, paths, document revisions, and source snapshots. Agents can read the captured source even if the branch has moved.
 

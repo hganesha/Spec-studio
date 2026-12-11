@@ -121,6 +121,11 @@ describe('Studio repository service', () => {
     const checked = await validateNative(root, undefined, true);
     expect(checked.ok, checked.output).toBe(true);
     expect(checked.data).toMatchObject({ items: expect.any(Array) });
+    const incomplete = await archiveChange(root, 'billing-webhook-retry');
+    expect(incomplete).toMatchObject({ ok: false });
+    const tasksPath = join(root, 'openspec/changes/billing-webhook-retry/tasks.md');
+    const tasks = await readFile(tasksPath, 'utf8');
+    await writeFile(tasksPath, tasks.replace('- [ ]', '- [x]'));
     const result = await archiveChange(root, 'billing-webhook-retry');
     expect(result.ok, result.output).toBe(true);
     expect((await history(root)).archived.some(change => change.id.endsWith('billing-webhook-retry'))).toBe(true);

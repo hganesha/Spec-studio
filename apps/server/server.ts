@@ -5,10 +5,11 @@ import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import { z, ZodError } from 'zod';
-import { Workspace, mergeText } from '../../packages/sync/index.ts';
+import { ConflictError, Workspace, mergeText } from '../../packages/sync/index.ts';
 import type { Activity } from '../../packages/sync/index.ts';
 import { archiveChange, createChange, deltaOverlaps, history, nativeSchemas, readEvidence, search, traceability, validateNative, workPacket } from '../../packages/integrations/index.ts';
 import { makeDemo } from './demo.ts';
+import { archiveRevisionsMatch } from '../../packages/spec/archive-plan.ts';
 
 const source = z.string().max(2_000_000);
 const path = z.string().min(1).max(1024);
@@ -19,8 +20,17 @@ const dist = fileURLToPath(new URL('../../dist/', import.meta.url));
 
 function canUseOrigin(origin: string | undefined, host: string | undefined, site: string | undefined): boolean {
   if (site === 'cross-site') return false;
-  if (!origin || site === 'same-origin') return true;
+  if (!origin) return true;
   try { return new URL(origin).host === host; } catch { return false; }
+}
+
+function allowedHost(host: string | undefined): boolean {
+  if (!host || /[\/\\@\s]/u.test(host)) return false;
+  try {
+    const { hostname } = new URL(`http://${host}`);
+    const allowed = (process.env.STUDIO_ALLOWED_HOSTS ?? '').split(',').map(value => value.trim().toLowerCase());
+    return ['localhost', '127.0.0.1', '[::1]', ...allowed].includes(hostname);
+  } catch { return false; }
 }
 
 export async function createServer(root: string, options: { demo?: boolean; logger?: boolean } = {}) {
@@ -43,10 +53,10 @@ export async function createServer(root: string, options: { demo?: boolean; logg
   app.addHook('onRequest', async (request, reply) => {
     const host = request.headers.host;
     const site = request.headers['sec-fetch-site'];
-    if (!canUseOrigin(request.headers.origin, host, typeof site === 'string' ? site : undefined)) {
+    if (!allowedHost(host) || !canUseOrigin(request.headers.origin, host, typeof site === 'string' ? site : undefined)) {
       return reply.code(403).send({ message: 'Open this repository from the Studio origin.' });
     }
-    await reply.header('X-Content-Type-Options', 'nosniff')
+    reply.header('X-Content-Type-Options', 'nosniff')
       .header('Referrer-Policy', 'same-origin')
       .header('X-Frame-Options', 'DENY')
       .header('Cache-Control', 'no-store');
@@ -109,16 +119,22 @@ export async function createServer(root: string, options: { demo?: boolean; logg
     return workspace.runExclusive(() => createChange(directory, change.name, change.schema), change.branch);
   });
   app.post('/api/archive', async (request) => {
-    const change = z.object({ change: z.string().max(120), branch }).parse(request.body);
-    return workspace.runExclusive(() => archiveChange(directory, change.change), change.branch);
+    const change = z.object({ change: z.string().max(120), branch, revisions: z.array(z.object({ path, revision: hash })).min(1).max(5000) }).parse(request.body);
+    return workspace.runExclusive(async (context, locked) => {
+      if (!archiveRevisionsMatch(change.change, await locked.list(), change.revisions)) {
+        throw new ConflictError('The archive inputs changed. Review the latest change before archiving.', undefined, context);
+      }
+      return archiveChange(directory, change.change);
+    }, change.branch);
   });
   app.post('/api/work-packet', async (request) => {
     const { paths, branch: expected } = z.object({ branch, paths: z.array(path).min(1).max(50) }).parse(request.body);
-    return workspace.runExclusive(async (context) => {
-      const files = workspace.list();
+    return workspace.runExclusive(async (context, locked) => {
+      const files = await locked.list();
+      const indexed = new Map(files.map(file => [file.path, file]));
       return workPacket(context, [...new Set(paths)].map(requested => {
-        const file = files.find(candidate => candidate.path === requested);
-        if (!file) throw new Error(`OpenSpec file could not be found: ${requested}`);
+        const file = indexed.get(requested);
+        if (!file?.valid) throw new Error(`A valid OpenSpec file could not be read: ${requested}`);
         return file;
       }));
     }, expected);

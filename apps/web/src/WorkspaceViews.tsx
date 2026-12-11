@@ -43,6 +43,13 @@ export function Overview({ workspace, onOpen, onChanges }: { workspace: Workspac
     <section className="view-section"><h2>Active changes</h2>{changes.length ?
       <div className="row-list">{changes.map(([id, artifacts]) => <button key={id} className="data-row" onClick={() => onOpen(artifacts.find(file => file.path.endsWith('/proposal.md'))?.path ?? artifacts[0].path)}><GitPullRequest size={17} /><div><strong>{labelPath(id)}</strong><small>{id}</small></div><span>{artifacts.length} files</span><ChevronRight size={15} /></button>)}</div>
       : <Empty title="No active changes" />}</section>
+    {!!workspace.overlaps?.length && <section className="view-section"><h2>Competing proposals</h2><div className="row-list">
+      {workspace.overlaps.map(overlap => <div className="data-row trace-row" key={overlap.capability + ':' + overlap.requirement}>
+        <CircleAlert size={17} className="level-warning" /><div><strong>{overlap.requirement}</strong><small>{overlap.capability}</small>
+          {overlap.changes.map(change => <button className="text-button" key={change.path} onClick={() => onOpen(change.path)}>{labelPath(change.id)}</button>)}
+        </div>
+      </div>)}
+    </div></section>}
     <section className="view-section"><h2>Recent activity</h2><ActivityList items={workspace.activity.slice(0, 6)} onOpen={onOpen} /></section>
   </div>
 }

@@ -7,6 +7,8 @@ import { CapabilityCanvas, WorkflowView } from './Graph.tsx'
 import { ActivityList, ChangeList, Empty, HistoryView, Overview, TraceabilityView, ViewHeading, WorkflowList } from './WorkspaceViews.tsx'
 import { capabilityOf, changeOf, changesIn, draftId, fileName, labelPath, readSetting, request, RequestError, titleOf, workspaceKey, writeSetting } from './workspace-ui.ts'
 import type { Drafts } from './workspace-ui.ts'
+import { archiveRevisions } from '../../../packages/spec/archive-plan.ts'
+import type { ArchiveRevision } from '../../../packages/spec/archive-plan.ts'
 
 type View = 'document' | 'overview' | 'capabilities' | 'changes' | 'workflow' | 'traceability' | 'history' | 'activity'
 type Palette = 'search' | 'commands'
@@ -154,9 +156,9 @@ function StudioPalette({ mode, files, onOpen, onNavigate, onClose, onTheme, onCr
   </Modal>
 }
 
-function Inspector({ data, file, meta, onOpen, onValidate, native, validating, tab, onTab, onCopy }: {
+function Inspector({ data, file, meta, onOpen, onValidate, native, validating, tab, onTab, onCopy, onPacket, packetLoading }: {
   data: WorkspaceData | null; file: FileSnapshot | null; meta: FileMeta | undefined; onOpen: (path: string) => void
-  onValidate: () => void; native: NativeResult | null; validating: boolean; tab: 'inspector' | 'activity'; onTab: (tab: 'inspector' | 'activity') => void; onCopy: (text: string) => void
+  onValidate: () => void; native: NativeResult | null; validating: boolean; tab: 'inspector' | 'activity'; onTab: (tab: 'inspector' | 'activity') => void; onCopy: (text: string) => void; onPacket: () => void; packetLoading: boolean
 }) {
   const capability = file && capabilityOf(file.path)
   const related = capability ? [...changesIn(data?.files ?? [])].flatMap(([change, files]) => files.filter(candidate => candidate.path.endsWith('/specs/' + capability + '/spec.md')).map(candidate => ({ change, path: candidate.path }))) : []
@@ -175,6 +177,9 @@ function Inspector({ data, file, meta, onOpen, onValidate, native, validating, t
         {native && <details open className="native-result"><summary>{native.ok ? 'OpenSpec validation passed' : 'OpenSpec found issues'}</summary><pre>{native.output}</pre></details>}
       </section>
       <section className="inspector-section"><h3>RELATED CHANGES</h3>{related.length ? related.map(item => <button key={item.path} className="relation-row" onClick={() => onOpen(item.path)}><span className="relation-icon"><GitPullRequest size={14} /></span><span><strong>{labelPath(item.change)}</strong><small>Delta specification</small></span><ArrowUpRight size={13} /></button>) : <p className="inspector-note">No active deltas for this document.</p>}</section>
+      <section className="inspector-section"><h3>AGENT HANDOFF</h3>
+        <button className="relation-row" onClick={onPacket} disabled={packetLoading || valid === false}><span className="relation-icon"><Braces size={14} /></span><span><strong>{packetLoading ? 'Capturing revision…' : 'Capture work packet'}</strong><small>Source and Git revision</small></span><ArrowUpRight size={13} /></button>
+      </section>
       <section className="inspector-section"><h3>REPOSITORY</h3><div className="repository-detail"><GitBranch size={14} /> <span>{data?.branch ?? 'Detached HEAD'}</span><code>{data?.head?.slice(0, 8)}</code></div></section>
     </> : <div className="inspector-content"><Empty icon={<PanelRight size={21} />} title="No document selected" detail="Open a file to inspect its metadata and validation." /></div>}</div>
   </aside>
@@ -194,6 +199,9 @@ export default function App() {
   const [inspectTab, setInspectTab] = useState<'inspector' | 'activity'>('inspector')
   const [palette, setPalette] = useState<Palette | null>(null)
   const [changeDialog, setChangeDialog] = useState('')
+  const archiveReview = useRef<{ branch: string; change: string; revisions: ArchiveRevision[] } | null>(null)
+  const [packet, setPacket] = useState('')
+  const [packetLoading, setPacketLoading] = useState(false)
   const [newName, setNewName] = useState('')
   const [connected, setConnected] = useState(false)
   const [fatal, setFatal] = useState('')
@@ -424,6 +432,29 @@ export default function App() {
     finally { setValidating(false) }
   }
 
+  async function capturePacket() {
+    if (!workspace?.branch || !selected || packetLoading) return
+    setPacketLoading(true)
+    try {
+      const result = await request<unknown>('/api/work-packet', { paths: [selected.path], branch: workspace.branch })
+      setPacket(JSON.stringify(result, null, 2))
+    } catch (reason) { setActionError((reason as Error).message) }
+    finally { setPacketLoading(false) }
+  }
+
+  function openArchive() {
+    if (!workspace?.branch || !change) return
+    const revisions = archiveRevisions(change, workspace.files)
+    const inputs = new Set(revisions.map(file => draftId(workspace, file.path)))
+    if (currentDrafts.some(([id]) => inputs.has(id))) {
+      setActionError('Save the affected drafts before archiving this change.')
+      return
+    }
+    archiveReview.current = { branch: workspace.branch, change, revisions }
+    setActionError('')
+    setChangeDialog('archive')
+  }
+
   async function changeAction() {
     if (!workspace || actionGuard.current) return
     const creating = changeDialog === 'create'
@@ -433,7 +464,11 @@ export default function App() {
     setBusy(true)
     setActionError('')
     try {
-      const result = await request<NativeResult>(creating ? '/api/change' : '/api/archive', creating ? { name, branch: workspace.branch } : { change: name, branch: workspace.branch })
+      if (!creating && (archiveReview.current?.change !== name || archiveReview.current.branch !== workspace.branch)) {
+        setActionError('The Git branch changed. Reopen the archive review on the current branch.')
+        return
+      }
+      const result = await request<NativeResult>(creating ? '/api/change' : '/api/archive', creating ? { name, branch: workspace.branch } : archiveReview.current)
       if (!result.ok) { setActionError(result.output); return }
       setChangeDialog('')
       setNotice(creating ? 'Change created' : 'Change archived')
@@ -526,7 +561,7 @@ export default function App() {
                 </div>
               </div>
             </header>
-            {change && <div className="artifact-tabs" aria-label="Change artifacts">{changeArtifacts.map(item => <button key={item.path} aria-pressed={path === item.path} className={path === item.path ? 'active' : ''} onClick={() => onOpen(item.path)}><FileText size={14} />{item.path.endsWith('/spec.md') ? titleOf(item.path) : fileName(item.path).replace(/\.md$/, '').replace(/^\.openspec\.yaml$/, 'Metadata')}</button>)}<button className="archive-button" onClick={() => { setChangeDialog('archive'); setActionError('') }}><Archive size={14} /> Archive</button></div>}
+            {change && <div className="artifact-tabs" aria-label="Change artifacts">{changeArtifacts.map(item => <button key={item.path} aria-pressed={path === item.path} className={path === item.path ? 'active' : ''} onClick={() => onOpen(item.path)}><FileText size={14} />{item.path.endsWith('/spec.md') ? titleOf(item.path) : fileName(item.path).replace(/\.md$/, '').replace(/^\.openspec\.yaml$/, 'Metadata')}</button>)}<button className="archive-button" onClick={openArchive}><Archive size={14} /> Archive</button></div>}
             <div className="document-scroll">
               {stale && <div className="problem-strip" role="alert"><CircleAlert size={17} /><span>{snapshot ? 'The file changed on disk while you were editing.' : 'The source file is missing. Your draft is preserved.'}</span>{snapshot && <button className="text-button" disabled={snapshot.revision !== selected?.revision} onClick={() => void resolveConflict()}>Resolve conflict</button>}<button className="text-button" onClick={discardDraft}>Discard draft</button></div>}
               {invalidSource && !stale && <div className="problem-strip"><CircleAlert size={17} /><span>External source has validation issues. Review the diagnostics before saving.</span><button className="text-button" onClick={() => { setMode('source'); setShowInspector(true); setInspectTab('inspector') }}>Review source</button></div>}
@@ -538,7 +573,7 @@ export default function App() {
           </>}
         </>}
       </main>
-      {showInspector && <><Splitter side="right" size={sizes.right} onSize={size => setSizes(current => ({ ...current, right: Math.min(430, Math.max(230, size)) }))} /><Inspector data={workspace} file={view === 'document' ? documentFile : null} meta={view === 'document' ? selected : undefined} onOpen={onOpen} native={nativeResult} onValidate={() => void validate()} validating={validating} tab={inspectTab} onTab={setInspectTab} onCopy={value => void copy(value)} /></>}
+      {showInspector && <><Splitter side="right" size={sizes.right} onSize={size => setSizes(current => ({ ...current, right: Math.min(430, Math.max(230, size)) }))} /><Inspector data={workspace} file={view === 'document' ? documentFile : null} meta={view === 'document' ? selected : undefined} onOpen={onOpen} native={nativeResult} onValidate={() => void validate()} validating={validating} tab={inspectTab} onTab={setInspectTab} onCopy={value => void copy(value)} onPacket={() => void capturePacket()} packetLoading={packetLoading} /></>}
     </div>
     <footer className="statusbar"><div className="status-left"><span><GitBranch size={13} /> {workspace ? liveBranch : '—'}</span><span><CircleDot size={13} />{files.filter(file => !file.valid).length} issues</span>{currentDrafts.length > 0 && <span>{currentDrafts.length} unsaved {currentDrafts.length === 1 ? 'draft' : 'drafts'}</span>}</div><div className="status-right"><span className="status-format">{path && (/\.ya?ml$/.test(path) ? 'YAML' : 'Markdown')}</span><span><span className={'status-dot ' + (connected ? 'live' : '')} />{connected ? 'Watching files' : 'Reconnecting'}</span><span className="status-protocol">OpenSpec{workspace?.cliVersion ? ' ' + workspace.cliVersion : ''}</span></div></footer>
     {notice && <div className="toast" role="status"><CircleCheck size={17} />{notice}<IconButton label="Dismiss notification" onClick={() => setNotice('')}><X size={14} /></IconButton></div>}
@@ -549,6 +584,11 @@ export default function App() {
       {actionError && <pre role="alert" className="dialog-error">{actionError}</pre>}
       <div className="dialog-actions"><button className="button" type="button" onClick={() => setChangeDialog('')} disabled={busy}>Cancel</button><button className="button primary" type="submit" disabled={busy}>{busy ? 'Running…' : changeDialog === 'create' ? 'Create change' : 'Archive change'}</button></div>
     </form></Modal>}
+    {packet && <Modal title="Agent work packet" onClose={() => setPacket('')}><div className="form-dialog">
+      <div className="dialog-heading"><h2>Agent work packet</h2><IconButton label="Close dialog" onClick={() => setPacket('')}><X size={17} /></IconButton></div>
+      <label>Immutable snapshot<textarea aria-label="Work packet JSON" value={packet} readOnly rows={13} spellCheck={false} /></label>
+      <div className="dialog-actions"><button className="button primary" onClick={() => void copy(packet)}><Copy size={14} /> Copy JSON</button></div>
+    </div></Modal>}
     {conflict && <Modal title="Resolve file conflict" onClose={() => setConflict(null)} className="merge-dialog"><div className="form-dialog">
       <div className="dialog-heading"><h2>Resolve file conflict</h2><IconButton label="Close dialog" onClick={() => setConflict(null)}><X size={17} /></IconButton></div>
       <p>{conflict.conflicts.length ? 'Both versions edited overlapping lines. Choose a version or edit the merge below.' : 'The draft and disk edits can be combined. Review the proposed result.'}</p>
