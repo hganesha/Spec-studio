@@ -88,11 +88,13 @@ function graphEdge(source: string, target: string, active: boolean): Edge {
   };
 }
 
-export function WorkflowView(props: EditorProps) {
+type WorkflowProps = EditorProps & { embedded?: boolean };
+
+export function WorkflowView(props: WorkflowProps) {
   return <WorkflowDocument key={props.file.path} {...props} />;
 }
 
-function WorkflowDocument({ file, source, onChange, mode, onOpen, files }: EditorProps) {
+function WorkflowDocument({ file, source, onChange, mode, onOpen, files, embedded = false }: WorkflowProps) {
   const projection = useMemo(() => parseWorkflowSchema(source), [source]);
   const lastGood = typeof file.lastValid === 'string' ? file.lastValid : file.lastValid?.source;
   const lastGoodProjection = useMemo(() => lastGood === undefined ? null : parseWorkflowSchema(lastGood), [lastGood]);
@@ -171,10 +173,10 @@ function WorkflowDocument({ file, source, onChange, mode, onOpen, files }: Edito
   }
 
   return <section className="studio-graph">
-    <header className="studio-graph-heading">
-      <div className="studio-graph-heading-icon"><Workflow size={23} /></div>
-      <div>
-        <h1>{schema ? labelPath(schema.name) : labelPath(file.path.split('/').at(-2) ?? 'Workflow')}</h1>
+    <header className={`studio-graph-heading${embedded ? ' studio-graph-heading-embedded' : ''}`}>
+      {!embedded && <div className="studio-graph-heading-icon"><Workflow size={23} /></div>}
+      <div className="studio-workflow-heading-text">
+        {!embedded && <h1>{schema ? labelPath(schema.name) : labelPath(file.path.split('/').at(-2) ?? 'Workflow')}</h1>}
         <p>{schema?.description || 'Design the artifacts and dependencies in this OpenSpec workflow.'}</p>
       </div>
       {mode !== 'source' && schema && !usingLastGood && <button type="button" className="studio-graph-btn" onClick={() => {

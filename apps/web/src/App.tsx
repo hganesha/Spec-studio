@@ -554,7 +554,7 @@ export default function App() {
               </div>
               <div className="document-title-row"><div className="document-icon">{schema ? <Workflow size={23} /> : <FileText size={23} />}</div><div className="document-title"><h1>{documentTitle}</h1><p><span>{capability ? 'Capability specification' : schema ? 'Workflow schema' : change ? 'Change artifact' : 'Native OpenSpec document'}</span><i /> <code>{capability ?? fileName(path)}</code></p></div></div>
               <div className="document-toolbar">
-                <ModeButtons mode={realEditorMode} onMode={setMode} canvas={!!capability || schema} />
+                <ModeButtons mode={realEditorMode} onMode={setMode} canvas={!!capability} />
                 <div className="document-actions">
                   {dirty && <span className="dirty-indicator"><i /> Unsaved</span>}
                   <IconButton label="Undo" disabled={!draft?.cursor || busy} onClick={() => stepDraft(-1)}><Undo2 size={15} /></IconButton>
@@ -569,7 +569,7 @@ export default function App() {
               {invalidSource && !stale && <div className="problem-strip"><CircleAlert size={17} /><span>External source has validation issues. Review the diagnostics before saving.</span><button className="text-button" onClick={() => { setMode('source'); setShowInspector(true); setInspectTab('inspector') }}>Review source</button></div>}
               {actionError && !changeDialog && <div className="problem-strip" role="alert"><CircleAlert size={17} />{actionError}</div>}
               {editorProps ? <div className={'document-body ' + (mode === 'canvas' || schema ? 'document-canvas' : '')}>
-                {schema ? <WorkflowView {...editorProps} /> : mode === 'canvas' && capability ? <CapabilityCanvas files={files} onOpen={onOpen} path={path} /> : <Editor {...editorProps} />}
+                {schema ? <WorkflowView {...editorProps} embedded /> : mode === 'canvas' && capability ? <CapabilityCanvas files={files} onOpen={onOpen} path={path} /> : <Editor {...editorProps} />}
               </div> : <Empty icon={<FileText size={21} />} title={fileError || (selected ? 'Loading document…' : 'Document unavailable on this branch')} detail={!selected ? 'Choose a file from the repository navigation.' : undefined} />}
             </div>
           </>}

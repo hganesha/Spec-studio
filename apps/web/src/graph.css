@@ -26,7 +26,8 @@
   justify-content: center;
 }
 
-.studio-graph-heading > div:nth-child(2) { flex: 1; min-width: 0; }
+.studio-graph-heading > div:nth-child(2), .studio-workflow-heading-text { flex: 1; min-width: 0; }
+.studio-graph-heading-embedded { align-items: center; margin: 0; }
 .studio-graph-heading h1 { font-size: 29px; letter-spacing: -.035em; line-height: 1.16; margin: 0 0 6px; }
 .studio-graph-heading p { color: var(--muted); font-size: 13px; line-height: 1.5; margin: 0; }
 .studio-graph-heading > button { white-space: nowrap; }
