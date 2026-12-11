@@ -22,10 +22,10 @@ Writes serialize through a worktree lease, check the branch and expected hash, s
 | GET `/api/file?path=…` | Read native source. |
 | POST `/api/save` | Save `{path, source, revision, branch}`. A null revision creates a file. |
 | POST `/api/transaction` | Save `{branch, edits}` in one recoverable transaction. |
-| POST `/api/merge` | Preview the merged source and conflicts from `{base, ours, theirs}`. |
+| POST `/api/merge` | Preview the merged source and conflicts from `{path?, base, ours, theirs}`. |
 | POST `/api/validate` | Run native validation with optional `path` and `strict` properties. |
 | POST `/api/change` | Create a native change using `{name, branch, schema?}`. |
-| POST `/api/archive` | Archive a validated, complete change using `{change, branch, revisions}`. |
+| POST `/api/archive` | Ask OpenSpec to archive a reviewed change using `{change, branch, revisions}`. |
 | POST `/api/work-packet` | Return an immutable snapshot from `{paths, branch}`. |
 | GET `/api/history`, `/api/schemas`, `/api/traceability` | Inspect Git history, workflow discovery and source references. |
 | GET `/api/search?q=…` | Search cached native source. |
@@ -35,4 +35,4 @@ Studio runs as a single-user application and binds to loopback by default. The s
 
 ## Implementation scope
 
-The desktop shell uses WKWebView. The web client uses React, React Flow, and a structured Markdown editor with source text areas. This implementation uses in-memory search and projection, and keeps recent activity per process. It indexes explicit trace references. It uses source-aware three-way merge with deterministic overlap detection and a manual resolution editor. Registered planning stores can be opened as their own workspace when using a native directory layout.
+The desktop shell uses WKWebView. The web client uses React, React Flow, and a structured Markdown editor with source text areas. This implementation uses in-memory search and projection, and keeps recent activity per process. It indexes explicit trace references. The three-way merge combines independently added requirements at a shared insertion point and checks the result for native identity collisions. Conflicting edits open a manual resolution editor. Registered planning stores can be opened as their own workspace when using a native directory layout.

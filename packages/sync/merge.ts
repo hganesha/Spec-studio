@@ -1,7 +1,9 @@
 import { diffLines, diffWordsWithSpace, type Change } from 'diff';
+import { parseSpec } from '../spec/browser.ts';
 
 type Edit = { start: number; end: number; text: string };
 type SideEdit = Edit & { side: 'ours' | 'theirs' };
+type ResolveInsertion = (ours: string, theirs: string) => string | undefined;
 
 export interface MergeConflict {
   start: number;
@@ -70,7 +72,7 @@ function mark(base: string, ours: string, theirs: string, eol: string): string {
   ].join('');
 }
 
-function mergeEdits(base: string, ours: Edit[], theirs: Edit[], refine: boolean): MergeResult {
+function mergeEdits(base: string, ours: Edit[], theirs: Edit[], refine: boolean, resolveInsertion?: ResolveInsertion): MergeResult {
   const ordered: SideEdit[] = [
     ...ours.map((edit): SideEdit => ({ ...edit, side: 'ours' })),
     ...theirs.map((edit): SideEdit => ({ ...edit, side: 'theirs' })),
@@ -103,6 +105,13 @@ function mergeEdits(base: string, ours: Edit[], theirs: Edit[], refine: boolean)
       merged.push({ start, end, text: left });
       continue;
     }
+    if (start === end && resolveInsertion) {
+      const combined = resolveInsertion(left, right);
+      if (combined !== undefined) {
+        merged.push({ start, end, text: combined });
+        continue;
+      }
+    }
     if (refine && original && original.length + left.length + right.length <= 20_000) {
       const wordMerge = merge(original, left, right, false);
       if (!wordMerge.conflicts.length) {
@@ -116,7 +125,7 @@ function mergeEdits(base: string, ours: Edit[], theirs: Edit[], refine: boolean)
   return { source: replace(base, 0, base.length, merged), conflicts };
 }
 
-function merge(base: string, ours: string, theirs: string, lines: boolean): MergeResult {
+function merge(base: string, ours: string, theirs: string, lines: boolean, resolveInsertion?: ResolveInsertion): MergeResult {
   if (ours === theirs || theirs === base) return { source: ours, conflicts: [] };
   if (ours === base) return { source: theirs, conflicts: [] };
 
@@ -127,10 +136,40 @@ function merge(base: string, ours: string, theirs: string, lines: boolean): Merg
     const eol = base.includes('\r\n') ? '\r\n' : '\n';
     return { source: mark(base, ours, theirs, eol), conflicts: [{ start: 0, end: base.length, base, ours, theirs }] };
   }
-  return mergeEdits(base, edits(ourChanges), edits(theirChanges), lines);
+  return mergeEdits(base, edits(ourChanges), edits(theirChanges), lines, resolveInsertion);
 }
 
 /** Merge independent source edits while surfacing every competing edit. */
 export function mergeText(base: string, ours: string, theirs: string): MergeResult {
   return merge(base, ours, theirs, true);
+}
+
+/** Combine concurrent additions at one requirement boundary and validate the merged identity space. */
+export function mergeSpecification(path: string, base: string, ours: string, theirs: string): MergeResult {
+  const baseline = parseSpec(base, path);
+  if (baseline.kind === 'markdown') return mergeText(base, ours, theirs);
+  const eol = baseline.newline;
+  const additions = (fragment: string) => {
+    if (!/^### Requirement:[ \t]/u.test(fragment.trimStart()) ||
+        /^(?:#{1,2}|###(?![ \t]+Requirement:))[ \t]/mu.test(fragment)) return null;
+    const document = parseSpec(`# Merge fragment${eol}${eol}## Purpose${eol}${eol}${baseline.purpose}${eol}${eol}## Requirements${eol}${eol}${fragment}`,
+      'openspec/specs/merge-fragment/spec.md');
+    if (!document.requirements.length || document.diagnostics.some(item => item.severity === 'error')) return null;
+    return document.requirements.map(requirement => requirement.name);
+  };
+  const resolveInsertion = baseline.kind === 'spec' ? (left: string, right: string) => {
+    const leftNames = additions(left);
+    const rightNames = additions(right);
+    if (!leftNames || !rightNames || rightNames.some(name => leftNames.includes(name))) return undefined;
+    const separator = left.endsWith(eol + eol) || right.startsWith(eol) ? '' : left.endsWith(eol) ? eol : eol + eol;
+    return left + separator + right;
+  } : undefined;
+  const result = merge(base, ours, theirs, true, resolveInsertion);
+  if (result.conflicts.length) return result;
+  const hasErrors = (text: string) => parseSpec(text, path).diagnostics.some(item => item.severity === 'error');
+  if (!hasErrors(result.source) || hasErrors(ours) || hasErrors(theirs)) return result;
+  return {
+    source: mark(base, ours, theirs, eol),
+    conflicts: [{ start: 0, end: base.length, base, ours, theirs }],
+  };
 }

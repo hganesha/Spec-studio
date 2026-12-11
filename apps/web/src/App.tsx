@@ -1,14 +1,16 @@
 import { Activity, Archive, ArrowUpRight, BookOpen, Braces, Check, ChevronDown, ChevronRight, ChevronsUpDown, CircleAlert, CircleCheck, CircleDot, Command, Copy, FileCode2, FileText, Folder, FolderOpen, GitBranch, GitCommitHorizontal, GitPullRequest, History, LayoutGrid, Link2, ListTree, Moon, Network, PanelLeft, PanelRight, Plus, Redo2, Search, Sun, Undo2, Workflow, X } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import type { EditorMode, FileMeta, FileSnapshot, NativeResult, SearchResult, WorkspaceData } from './contracts.ts'
 import Editor from './Editor.tsx'
-import { CapabilityCanvas, WorkflowView } from './Graph.tsx'
 import { ActivityList, ChangeList, Empty, HistoryView, Overview, TraceabilityView, ViewHeading, WorkflowList } from './WorkspaceViews.tsx'
 import { capabilityOf, changeOf, changesIn, draftId, fileName, labelPath, readSetting, request, RequestError, titleOf, workspaceKey, writeSetting } from './workspace-ui.ts'
 import type { Drafts } from './workspace-ui.ts'
 import { archiveRevisions } from '../../../packages/spec/archive-plan.ts'
 import type { ArchiveRevision } from '../../../packages/spec/archive-plan.ts'
+
+const CapabilityCanvas = lazy(() => import('./Graph.tsx').then(module => ({ default: module.CapabilityCanvas })))
+const WorkflowView = lazy(() => import('./Graph.tsx').then(module => ({ default: module.WorkflowView })))
 
 type View = 'document' | 'overview' | 'capabilities' | 'changes' | 'workflow' | 'traceability' | 'history' | 'activity'
 type Palette = 'search' | 'commands'
@@ -539,7 +541,7 @@ export default function App() {
         {fatal && <div className="problem-strip" role="alert"><CircleAlert size={15} /><span>{fatal}</span><button className="text-button" onClick={() => void refresh()}>Retry</button></div>}
         {!workspace ? <Empty icon={<BookOpen size={22} />} title="Connecting to your workspace" detail="Loading native OpenSpec documents." /> : <>
           {view === 'overview' && <Overview workspace={workspace} onOpen={onOpen} onChanges={() => navigate('changes')} />}
-          {view === 'capabilities' && <div className="workspace-view canvas-view"><CapabilityCanvas files={files} onOpen={onOpen} /></div>}
+          {view === 'capabilities' && <div className="workspace-view canvas-view"><Suspense fallback={<p className="muted">Loading capability map…</p>}><CapabilityCanvas files={files} onOpen={onOpen} /></Suspense></div>}
           {view === 'changes' && <ChangeList files={files} onOpen={onOpen} onCreate={openCreate} />}
           {view === 'workflow' && <WorkflowList files={files} onOpen={onOpen} />}
           {view === 'traceability' && <TraceabilityView files={files} onOpen={onOpen} refreshKey={identity + refreshIndex} />}
@@ -569,7 +571,9 @@ export default function App() {
               {invalidSource && !stale && <div className="problem-strip"><CircleAlert size={17} /><span>External source has validation issues. Review the diagnostics before saving.</span><button className="text-button" onClick={() => { setMode('source'); setShowInspector(true); setInspectTab('inspector') }}>Review source</button></div>}
               {actionError && !changeDialog && <div className="problem-strip" role="alert"><CircleAlert size={17} />{actionError}</div>}
               {editorProps ? <div className={'document-body ' + (mode === 'canvas' || schema ? 'document-canvas' : '')}>
-                {schema ? <WorkflowView {...editorProps} embedded /> : mode === 'canvas' && capability ? <CapabilityCanvas files={files} onOpen={onOpen} path={path} /> : <Editor {...editorProps} />}
+                <Suspense fallback={<p className="muted">Loading canvas…</p>}>
+                  {schema ? <WorkflowView {...editorProps} embedded /> : mode === 'canvas' && capability ? <CapabilityCanvas files={files} onOpen={onOpen} path={path} /> : <Editor {...editorProps} />}
+                </Suspense>
               </div> : <Empty icon={<FileText size={21} />} title={fileError || (selected ? 'Loading document…' : 'Document unavailable on this branch')} detail={!selected ? 'Choose a file from the repository navigation.' : undefined} />}
             </div>
           </>}

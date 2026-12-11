@@ -7,9 +7,10 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createServer } from '../apps/server/server.ts';
 import { makeDemo } from '../apps/server/demo.ts';
-import { archiveChange, history, validateNative, workPacket } from '../packages/integrations/index.ts';
+import { history, validateNative, workPacket } from '../packages/integrations/index.ts';
 import { createMcpServer } from '../packages/mcp/server.ts';
 import { Workspace } from '../packages/sync/index.ts';
+import { archiveRevisions } from '../packages/spec/archive-plan.ts';
 
 const exec = promisify(execFile);
 const target = 'openspec/specs/identity/session-management/spec.md';
@@ -121,12 +122,18 @@ describe('Studio repository service', () => {
     const checked = await validateNative(root, undefined, true);
     expect(checked.ok, checked.output).toBe(true);
     expect(checked.data).toMatchObject({ items: expect.any(Array) });
-    const incomplete = await archiveChange(root, 'billing-webhook-retry');
-    expect(incomplete).toMatchObject({ ok: false });
+    app = await createServer(root);
+    const change = 'billing-webhook-retry';
+    const review = async () => archiveRevisions(change, (await app!.inject({ url: '/api/workspace' })).json().files);
+    const archive = (revisions: Awaited<ReturnType<typeof review>>) => app!.inject({
+      method: 'POST', url: '/api/archive', payload: { change, branch: 'main', revisions },
+    });
+    const oldRevisions = await review();
     const tasksPath = join(root, 'openspec/changes/billing-webhook-retry/tasks.md');
     const tasks = await readFile(tasksPath, 'utf8');
-    await writeFile(tasksPath, tasks.replace('- [ ]', '- [x]'));
-    const result = await archiveChange(root, 'billing-webhook-retry');
+    await writeFile(tasksPath, tasks + '\n<!-- External review -->\n');
+    expect((await archive(oldRevisions)).statusCode).toBe(409);
+    const result = (await archive(await review())).json();
     expect(result.ok, result.output).toBe(true);
     expect((await history(root)).archived.some(change => change.id.endsWith('billing-webhook-retry'))).toBe(true);
     expect((await validateNative(root, undefined, true)).ok).toBe(true);
@@ -136,6 +143,7 @@ describe('Studio repository service', () => {
     app = await createServer(root);
     const headers = { origin: 'https://another.example', 'sec-fetch-site': 'cross-site' };
     expect((await app.inject({ url: '/api/workspace', headers })).statusCode).toBe(403);
+    expect((await app.inject({ url: '/api/workspace', headers: { host: 'untrusted.example' } })).statusCode).toBe(403);
     const unsafe = await app.inject({ url: '/api/file?path=' + encodeURIComponent('openspec/../../.git/config') });
     expect(unsafe.statusCode).toBeGreaterThanOrEqual(400);
   });

@@ -5,7 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { archiveChange, createChange, search, traceability, validateNative, workPacket } from '../integrations/index.ts';
-import { ConflictError, Workspace, mergeText } from '../sync/index.ts';
+import { ConflictError, Workspace, mergeSpecification, mergeText } from '../sync/index.ts';
 import { editSpec, parseSpec } from '../spec/index.ts';
 import type { SpecCommand } from '../spec/index.ts';
 import { archiveRevisions, archiveRevisionsMatch } from '../spec/archive-plan.ts';
@@ -82,8 +82,9 @@ export function createMcpServer(root: string, workspace: Workspace) {
   }, ({ path, strict }) => report(() => workspace.runExclusive(() => validateNative(root, path, strict))));
   server.registerTool('merge', {
     description: 'Compute a three-way merge. Review overlaps and submit resolved source with the latest file revision.',
-    inputSchema: { base: text, ours: text, theirs: text }, annotations: { readOnlyHint: true },
-  }, ({ base, ours, theirs }) => report(() => mergeText(base, ours, theirs)));
+    inputSchema: { path: filePath.optional(), base: text, ours: text, theirs: text }, annotations: { readOnlyHint: true },
+  }, ({ path, base, ours, theirs }) => report(() => path
+    ? mergeSpecification(path, base, ours, theirs) : mergeText(base, ours, theirs)));
   server.registerTool('archive_plan', {
     description: 'Read the exact current branch and archive input revisions before approving an archive.',
     inputSchema: { name: z.string().min(1).max(120), branch }, annotations: { readOnlyHint: true },
@@ -91,7 +92,7 @@ export function createMcpServer(root: string, workspace: Workspace) {
     branch: context.branch, revisions: archiveRevisions(name, await locked.list()),
   }), branch)));
   server.registerTool('archive', {
-    description: 'Validate and archive a completed change through native OpenSpec.',
+    description: 'Archive a reviewed change and apply its deltas through native OpenSpec.',
     inputSchema: {
       name: z.string().min(1).max(120), branch,
       revisions: z.array(z.object({ path: filePath, revision })).min(1).max(5000),

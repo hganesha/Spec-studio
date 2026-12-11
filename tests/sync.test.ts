@@ -3,7 +3,8 @@ import { mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { mergeText, Workspace, type WorkspaceContext } from '../packages/sync/index.ts';
+import { mergeSpecification, mergeText, Workspace, type WorkspaceContext } from '../packages/sync/index.ts';
+import { parseSpec } from '../packages/spec/index.ts';
 
 const proposal = 'openspec/changes/expand-audit/proposal.md';
 const design = 'openspec/changes/expand-audit/design.md';
@@ -186,6 +187,30 @@ describe('transaction recovery', () => {
 });
 
 describe('three-way source merge', () => {
+  test('merges independent requirement insertions at the same native anchor', () => {
+    const path = 'openspec/specs/capability/spec.md';
+    const prefix = '# Capability\n\n## Purpose\n\nDefine the complete observable behavior for this product capability.\n\n## Requirements\n\n';
+    const block = (name: string) => `### Requirement: ${name}\nThe application SHALL record this outcome.\n\n#### Scenario: Recording\n- **WHEN** the action succeeds\n- **THEN** the outcome is recorded\n`;
+    const base = prefix + block('First');
+    const ours = base + '\n' + block('Second');
+    const theirs = base + '\n' + block('Third');
+    const result = mergeSpecification(path, base, ours, theirs);
+    expect(result.conflicts).toEqual([]);
+    expect(result.source.startsWith(base)).toBe(true);
+    expect(parseSpec(result.source, path).requirements.map(requirement => requirement.name)).toEqual(['First', 'Second', 'Third']);
+  });
+
+  test('surfaces duplicate requirement identity created by disjoint source edits', () => {
+    const path = 'openspec/specs/capability/spec.md';
+    const prefix = '# Capability\n\n## Purpose\n\nDefine the complete observable behavior for this product capability.\n\n## Requirements\n\n';
+    const block = (name: string) => `### Requirement: ${name}\nThe application MUST record this outcome.\n\n#### Scenario: Recording\n- **WHEN** the action succeeds\n- **THEN** the outcome is recorded\n`;
+    const base = prefix + block('First') + '\n' + block('Second');
+    const ours = base.replace('Requirement: First', 'Requirement: Shared');
+    const theirs = base.replace('Requirement: Second', 'Requirement: Shared');
+    expect(mergeText(base, ours, theirs).conflicts).toEqual([]);
+    expect(mergeSpecification(path, base, ours, theirs).conflicts).toHaveLength(1);
+  });
+
   test('zips separate line and word changes without discarding formatting', () => {
     const base = '## Requirements\r\n\r\nRecord read and write activity.\r\n';
     const ours = base.replace('read', 'view');

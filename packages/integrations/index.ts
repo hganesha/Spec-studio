@@ -56,6 +56,9 @@ async function assertLocalPlanningHome(root: string): Promise<void> {
     }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    const planningDirectory = entries.some(entry => entry.parentPath === dir && entry.isDirectory() &&
+      (entry.name === 'specs' || entry.name === 'changes'));
+    if (!planningDirectory) throw new Error('Initialize a native OpenSpec planning root before running CLI operations.');
   }
 }
 
@@ -81,16 +84,6 @@ export async function createChange(root: string, name: string, schema?: string):
 export async function archiveChange(root: string, name: string): Promise<NativeResult> {
   if (!changeId.test(name)) throw new Error('Use a lowercase, kebab-case change name.');
   await assertLocalPlanningHome(root);
-  const checked = await validateNative(root, `openspec/changes/${name}/proposal.md`);
-  if (!checked.ok) return checked;
-  const index = await runNative(root, ['list', '--json']);
-  if (!index.ok) return index;
-  const changes = (index.data as { changes?: { name: string; completedTasks: number; totalTasks: number }[] } | undefined)?.changes;
-  const change = changes?.find(item => item.name === name);
-  if (!change) return { ok: false, output: 'Could not read native task progress for this change.' };
-  if (change.completedTasks < change.totalTasks) {
-    return { ok: false, output: 'Complete the remaining tasks before archiving this change.' };
-  }
   return runNative(root, ['archive', '--yes', '--json', '--', name]);
 }
 

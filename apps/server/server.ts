@@ -5,7 +5,7 @@ import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import { z, ZodError } from 'zod';
-import { ConflictError, Workspace, mergeText } from '../../packages/sync/index.ts';
+import { ConflictError, Workspace, mergeSpecification, mergeText } from '../../packages/sync/index.ts';
 import type { Activity } from '../../packages/sync/index.ts';
 import { archiveChange, createChange, deltaOverlaps, history, nativeSchemas, readEvidence, search, traceability, validateNative, workPacket } from '../../packages/integrations/index.ts';
 import { makeDemo } from './demo.ts';
@@ -96,8 +96,9 @@ export async function createServer(root: string, options: { demo?: boolean; logg
     return { files: await workspace.write(transaction.edits, transaction.branch) };
   });
   app.post('/api/merge', async (request) => {
-    const merge = z.object({ base: source, ours: source, theirs: source }).parse(request.body);
-    return mergeText(merge.base, merge.ours, merge.theirs);
+    const merge = z.object({ path: path.optional(), base: source, ours: source, theirs: source }).parse(request.body);
+    return merge.path ? mergeSpecification(merge.path, merge.base, merge.ours, merge.theirs)
+      : mergeText(merge.base, merge.ours, merge.theirs);
   });
   app.get('/api/history', () => history(directory));
   app.get('/api/traceability', () => ({ links: traceability(workspace.list()) }));
