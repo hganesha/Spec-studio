@@ -77,7 +77,7 @@ test('stale source draft waits for explicit merge before saving', async ({ page,
 });
 
 async function openSearchResult(page: Page, path: string) {
-  await page.getByRole('button', { name: 'Search workspace', exact: true }).click();
+  await page.getByRole('button', { name: /^Search workspace/ }).click();
   const search = page.getByRole('dialog', { name: 'Search workspace' });
   await search.getByRole('textbox').fill(path);
   await search.getByRole('button').filter({ hasText: path }).first().click();
@@ -128,4 +128,46 @@ test('workflow canvas saves an artifact edit in valid native YAML', async ({ pag
   expect(after).toContain('# Release review extends the standard proposal-to-tasks workflow.');
   expect(after.replace(description, 'Record evidence and define the rollout gate.')).toBe(original);
   await studio.cli('schema', 'validate', 'release-gated');
+});
+
+test('external invalid source keeps the last structured projection recoverable', async ({ page, studio }) => {
+  await openSession(page, studio.url);
+  const original = await studio.read(sessionPath);
+  const invalid = original.replace('## Requirements', '## Invalid requirements section');
+  await studio.write(sessionPath, invalid);
+  await expect(page.getByText('External source has validation issues.', { exact: false })).toBeVisible();
+  await expect(page.getByText(initialBody, { exact: true })).toBeVisible();
+  expect(await studio.read(sessionPath)).toBe(invalid);
+
+  await page.getByRole('button', { name: 'Review source', exact: true }).click();
+  const source = page.getByRole('textbox', { name: 'Document source' });
+  await expect(source).toHaveValue(invalid);
+  await source.fill(original);
+  await save(page);
+  expect(await studio.read(sessionPath)).toBe(original);
+});
+
+test('a branch switch keeps its own disk version and preserves the original branch draft', async ({ page, studio }) => {
+  await openSession(page, studio.url);
+  const source = await openSource(page);
+  const original = await studio.read(sessionPath);
+  const draft = original.replace(initialBody, revisedBody);
+  await source.fill(draft);
+  const branch = page.getByRole('button', { name: 'Repository and Git branch' });
+  const switched = original.replace('30 minutes of inactivity', '45 minutes of inactivity');
+
+  await studio.git('switch', '-c', 'browser-draft-branch');
+  await studio.write(sessionPath, switched);
+  await studio.git('add', sessionPath);
+  await studio.git('commit', '-m', 'Adjust idle timeout on the alternate branch');
+  await expect(branch).toHaveText('browser-draft-branch');
+  await expect(source).toHaveValue(switched);
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+
+  await studio.git('switch', 'main');
+  await expect(branch).toHaveText('main');
+  await expect(source).toHaveValue(draft);
+  expect(await studio.read(sessionPath)).toBe(original);
+  await save(page);
+  expect(await studio.read(sessionPath)).toBe(draft);
 });
