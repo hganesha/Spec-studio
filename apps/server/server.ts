@@ -29,7 +29,7 @@ export async function createServer(root: string, options: { demo?: boolean; logg
   const workspace = await Workspace.open(directory);
   const app = Fastify({ logger: options.logger ?? false, bodyLimit: 8 * 1024 * 1024 });
   await app.register(websocket, { options: { maxPayload: 1024 } });
-  const activity: Activity[] = [];
+  const activity: Activity[] = workspace.recentActivity();
   const clients = new Set<{ readyState: number; send(value: string): void; close(): void }>();
 
   const publish = (event: Activity) => {
