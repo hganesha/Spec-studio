@@ -128,6 +128,14 @@ test('workflow canvas saves an artifact edit in valid native YAML', async ({ pag
   expect(after).toContain('# Release review extends the standard proposal-to-tasks workflow.');
   expect(after.replace(description, 'Record evidence and define the rollout gate.')).toBe(original);
   await studio.cli('schema', 'validate', 'release-gated');
+
+  await page.getByRole('button', { name: 'Select design', exact: true }).click();
+  await page.getByLabel('Prerequisite', { exact: true }).selectOption('specs');
+  await page.getByRole('button', { name: 'Add dependency', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Remove dependency specs', exact: true })).toBeVisible();
+  await save(page);
+  expect(await studio.read(schemaPath)).toContain('requires: [proposal, specs]');
+  await studio.cli('schema', 'validate', 'release-gated');
 });
 
 test('external invalid source keeps the last structured projection recoverable', async ({ page, studio }) => {
