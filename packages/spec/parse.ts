@@ -30,25 +30,10 @@ function nameRange(value: string, start: number): Heading['nameSpan'] & { name: 
 function sourceLines(source: string): Line[] {
   const lines: Line[] = [];
   let start = 0;
-  let fence = '';
   function add(end: number, next: number) {
     const bom = start === 0 && source.startsWith('\uFEFF') ? 1 : 0;
     const value = source.slice(start + bom, end);
-    const match = value.match(/^\s*(`{3,}|~{3,})(.*)$/);
-    const opener = match && !(match[1][0] === '`' && match[2].includes('`'));
-    const fenced = Boolean(fence || opener);
-    if (fence) {
-      if (match && match[1][0] === fence[0] && match[1].length >= fence.length && !match[2].trim()) fence = '';
-    } else if (opener) {
-      fence = match[1];
-    }
-    const line: Line = { start: start + bom, end, next, number: lines.length + 1, value, fenced };
-    const title = !fenced && /^(#{1,6}\s+)(.+)$/.exec(value);
-    if (title) {
-      const name = nameRange(title[2], line.start + title[1].length);
-      line.heading = { level: title[1].trimEnd().length, name: name.name, nameSpan: { start: name.start, end: name.end } };
-    }
-    lines.push(line);
+    lines.push({ start: start + bom, end, next, number: lines.length + 1, value, fenced: false });
   }
   for (const match of source.matchAll(/\r\n|\n|\r/g)) {
     const next = match.index + match[0].length;
@@ -59,15 +44,40 @@ function sourceLines(source: string): Line[] {
   return lines;
 }
 
+function describeLines(lines: Line[], begin: number): void {
+  let fence = '';
+  for (const line of lines.slice(begin)) {
+    const match = line.value.match(/^\s*(`{3,}|~{3,})(.*)$/);
+    const opener = match && !(match[1][0] === '`' && match[2].includes('`'));
+    line.fenced = Boolean(fence || opener);
+    if (fence) {
+      if (match && match[1][0] === fence[0] && match[1].length >= fence.length && !match[2].trim()) fence = '';
+    } else if (opener) {
+      fence = match[1];
+    }
+    const title = !line.fenced && /^(#{1,6}\s+)(.+)$/.exec(line.value);
+    if (title) {
+      const name = nameRange(title[2], line.start + title[1].length);
+      line.heading = { level: title[1].trimEnd().length, name: name.name, nameSpan: { start: name.start, end: name.end } };
+    }
+  }
+}
+
 function frontmatterEnd(lines: Line[]): number {
   if (lines[0]?.value.trimEnd() !== '---') return 0;
-  let yaml = false;
+  let hasKey = false;
+  let hasComment = false;
   for (let index = 1; index < lines.length; index++) {
-    const value = lines[index].value.trim();
-    if (value === '---' || value === '...') return yaml ? index + 1 : 0;
-    if (!value) continue;
-    if (/^(#|[\w.-]+\s*:)/.test(value)) yaml = true;
-    else if (!yaml) return 0;
+    const value = lines[index].value;
+    if (/^#{2,6}(?:\s|$)/.test(value) || requirementPattern.test(value)) return 0;
+    if (value.trimEnd() === '---') return hasKey || !hasComment ? index + 1 : 0;
+    if (hasKey || !value.trim()) continue;
+    if (value.trimStart().startsWith('#')) {
+      hasComment = true;
+      continue;
+    }
+    if (!/^(?:"[^"]+"|'[^']+'|[\p{L}\p{N}_.-]+)\s*:(?:\s|$)/u.test(value)) return 0;
+    hasKey = true;
   }
   return 0;
 }
@@ -112,6 +122,8 @@ function uncovered(source: string, known: Span[]): Span[] {
 
 export function parseProjection(source: string, path: string, revision: string): SpecDocument {
   const lines = sourceLines(source);
+  const begin = frontmatterEnd(lines);
+  describeLines(lines, begin);
   const kind = specIdentity(path, lines);
   const diagnostics: Diagnostic[] = [];
   const requirements: Requirement[] = [];
@@ -121,7 +133,6 @@ export function parseProjection(source: string, path: string, revision: string):
   const counts = new Map<string, number>();
   const names = new Map<string, Requirement>();
   const newline = source.match(/\r\n|\n|\r/)?.[0] ?? '\n';
-  const begin = kind === 'delta' ? frontmatterEnd(lines) : 0;
   const report = (code: string, message: string, line?: number, severity: Diagnostic['severity'] = 'error') =>
     diagnostics.push({ code, message, line, severity });
   const nextId = (category: string, name: string) => {

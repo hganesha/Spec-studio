@@ -190,3 +190,66 @@ describe('CST-aware YAML scalar editing', () => {
     expect(parseYamlSource(updated).document.getIn(['a', 'b'])).toBe(text);
   });
 });
+
+it('uses the same capability and requirement semantics as CLI validate and archive', async () => {
+  const { spawn } = await import('node:child_process');
+  const { mkdtemp, mkdir, open, readFile, rm, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { dirname, join } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const root = await mkdtemp(join(tmpdir(), 'openspec-sdk-cli-'));
+  const bin = fileURLToPath(new URL('../node_modules/@fission-ai/openspec/bin/openspec.js', import.meta.url));
+  async function openspec(...args: string[]) {
+    const stdoutPath = join(root, '.cli-stdout');
+    const stderrPath = join(root, '.cli-stderr');
+    const stdout = await open(stdoutPath, 'w');
+    const stderr = await open(stderrPath, 'w');
+    try {
+      const child = spawn(process.execPath, [bin, ...args], {
+        cwd: root, env: { ...process.env, OPENSPEC_TELEMETRY: '0' }, stdio: ['ignore', stdout.fd, stderr.fd],
+      });
+      const code = await new Promise<number | null>((resolve, reject) => {
+        child.once('exit', resolve);
+        child.once('error', reject);
+      });
+      const output = await readFile(stdoutPath, 'utf8');
+      if (code !== 0) throw new Error(output + await readFile(stderrPath, 'utf8'));
+      return output;
+    } finally {
+      await stdout.close();
+      await stderr.close();
+    }
+  }
+  try {
+    const proposal = 'openspec/changes/improve-sessions/proposal.md';
+    const tasks = 'openspec/changes/improve-sessions/tasks.md';
+    const files = [
+      [path, current], [deltaPath, change], [tasks, '## Implementation\n\n- [x] 1.1 Update session handling\n'],
+      [proposal, '# Improve sessions\n\n## Why\n\nUsers need audited, revocable device sessions.\n\n## What Changes\n\n- Audit sessions and remove legacy transfer.\n\n## Capabilities\n\n### Modified Capabilities\n\n- `identity/sessions`\n\n## Impact\n\nSession service and device settings.\n'],
+    ];
+    await Promise.all(files.map(async ([relative, source]) => {
+      const destination = join(root, relative);
+      await mkdir(dirname(destination), { recursive: true });
+      await writeFile(destination, source);
+    }));
+    expect((await openspec('--version')).trim()).toBe('2.3.0');
+    const published = JSON.parse(await openspec('validate', '--all', '--json', '--no-interactive'));
+    expect(published.summary.totals.failed).toBe(0);
+    const effective = applyDelta(parseSpec(current, path), parseSpec(change, deltaPath));
+    expect(effective.diagnostics).toEqual([]);
+    expect(await openspec('archive', 'improve-sessions', '--yes', '--json')).toContain('improve-sessions');
+    const archived = await readFile(join(root, path), 'utf8');
+    const expected = parseSpec(archived, path);
+    expect(semanticDiff(expected, effective.document!)).toEqual([]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('keeps a fence inside opaque frontmatter from masking the delta body', () => {
+  const source = ['---', '"opaque": |', '  ```', '---', change].join('\n');
+  const parsed = parseSpec(source, deltaPath);
+  expect(parsed.renames).toHaveLength(1);
+  expect(parsed.requirements).toHaveLength(3);
+  expect(parsed.source).toBe(source);
+});
