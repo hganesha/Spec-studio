@@ -16,7 +16,7 @@ final class StudioApp: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         let delegate = StudioApp()
         app.delegate = delegate
         app.setActivationPolicy(.regular)
-        app.run()
+        withExtendedLifetime(delegate) { app.run() }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
