@@ -53,6 +53,14 @@ test('external CLI creation and source edits appear without reloading', async ({
 
   await studio.cli('new', 'change', 'review-session-notes');
   await expect(page.getByText(/review.session.notes/i).first()).toBeVisible();
+
+  await page.getByRole('button', { name: 'New change', exact: true }).click();
+  const create = page.getByRole('dialog', { name: 'New change', exact: true });
+  await create.getByRole('textbox', { name: /Change name/ }).fill('review-expiration-policy');
+  await create.getByRole('button', { name: 'Create change', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Change studio', exact: true })).toBeVisible();
+  await expect(page.getByText('review-expiration-policy', { exact: true })).toBeVisible();
+  expect(await studio.read('openspec/changes/review-expiration-policy/.openspec.yaml')).toContain('schema: spec-driven');
 });
 
 test('stale source draft waits for explicit merge before saving', async ({ page, studio }) => {
@@ -192,4 +200,49 @@ test('traceability resolves and opens native links and Git-pinned code evidence'
 
   await page.getByRole('button', { name: '../../../changes/add-session-revocation/tasks.md', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Add Session Revocation Tasks', exact: true, level: 1 })).toBeVisible();
+});
+
+test('archive review rejects stale inputs, then applies and records the reviewed native delta', async ({ page, studio }) => {
+  await openSession(page, studio.url);
+  const currentPath = 'openspec/specs/billing/webhook-delivery/spec.md';
+  const deltaPath = 'openspec/changes/billing-webhook-retry/specs/billing/webhook-delivery/spec.md';
+  const original = await studio.read(currentPath);
+  const delta = await studio.read(deltaPath);
+  await openSearchResult(page, 'openspec/changes/billing-webhook-retry/tasks.md');
+  await page.getByRole('checkbox', { name: /Exercise the retry schedule/ }).check();
+  await save(page);
+  await openSearchResult(page, deltaPath);
+  const open = page.getByRole('button', { name: 'Archive', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Archive change', exact: true });
+  const confirm = dialog.getByRole('button', { name: 'Archive change', exact: true });
+  await open.click();
+  const external = original.replace('## Purpose', '<!-- Checked by the release team. -->\n\n## Purpose');
+  await studio.write(currentPath, external);
+  const request = () => page.waitForResponse(value => value.request().method() === 'POST' && new URL(value.url()).pathname === '/api/archive');
+
+  const stale = request();
+  await confirm.click();
+  expect((await stale).status()).toBe(409);
+  expect(await studio.read(currentPath)).toBe(external);
+  expect(await studio.read(deltaPath)).toBe(delta);
+
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect.poll(async () => {
+    const response = await page.request.get(studio.url + '/api/file', { params: { path: currentPath } });
+    return (await response.json()).source as string;
+  }).toBe(external);
+  await open.click();
+  const reviewed = request();
+  await confirm.click();
+  const response = await reviewed;
+  expect(response.ok()).toBe(true);
+  expect(await response.json()).toMatchObject({ ok: true });
+  await expect(page.getByRole('heading', { name: 'Git history', exact: true })).toBeVisible();
+  await expect(page.getByText(/^\d{4}-\d{2}-\d{2}-billing-webhook-retry$/)).toBeVisible();
+  const result = await studio.read(currentPath);
+  expect(result).toContain('### Requirement: Deliver invoice lifecycle events');
+  expect(result).toContain('### Requirement: Retry transient failures');
+  expect(result).toContain('<!-- Checked by the release team. -->');
+  expect(result).not.toContain('### Requirement: Legacy webhook retry status');
+  await expect(studio.read(deltaPath)).rejects.toMatchObject({ code: 'ENOENT' });
 });
