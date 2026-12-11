@@ -324,6 +324,7 @@ export default function App() {
 
   function changeSource(next: string) {
     if (!snapshot || !key || next === source || actionGuard.current) return
+    if (mode === 'structured' && selected?.valid === false && (schema || !snapshot.lastValid)) setMode('source')
     setDrafts(current => {
       const candidate = current[key]
       const pending = candidate && (candidate.steps[candidate.cursor] !== candidate.base.source || candidate.base.revision === snapshot.revision) ? candidate : undefined
