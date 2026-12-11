@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import {
   Background, BackgroundVariant, Controls, MarkerType, Position, ReactFlow,
 } from '@xyflow/react';
-import type { Connection, Edge, Node, NodeChange, XYPosition } from '@xyflow/react';
+import type { Connection, Edge, Node, NodeChange } from '@xyflow/react';
 import {
   ArrowDownRight, ArrowLeft, ArrowRight, CircleAlert, FileCode2, FileText, Folder, GitMerge,
   GitPullRequest, Layers3, Plus, Search, Trash2, Workflow, X,
@@ -18,6 +18,7 @@ import '@xyflow/react/dist/style.css';
 import './graph.css';
 
 type GraphNode = Node<{ label: ReactNode }>;
+type NodeGeometry = Partial<Pick<GraphNode, 'position' | 'measured'>>;
 
 interface FlowStageProps {
   label: string;
@@ -29,16 +30,35 @@ interface FlowStageProps {
 }
 
 function FlowStage({ label, nodes, edges, onSelect, onOpen, onConnect }: FlowStageProps) {
-  const [positions, setPositions] = useState<Record<string, XYPosition>>({});
-  function updatePositions(changes: NodeChange<GraphNode>[]) {
-    const moved = changes.flatMap(change => change.type === 'position' && change.position ? [[change.id, change.position] as const] : []);
-    if (moved.length) setPositions(current => ({ ...current, ...Object.fromEntries(moved) }));
-  }
+  const [geometry, setGeometry] = useState(() => new Map<string, NodeGeometry>());
+  const updateGeometry = useCallback((changes: NodeChange<GraphNode>[]) => {
+    setGeometry(current => {
+      let next: Map<string, NodeGeometry> | undefined;
+      for (const change of changes) {
+        if (change.type !== 'position' && change.type !== 'dimensions') continue;
+        const previous = (next ?? current).get(change.id) ?? {};
+        let updated: NodeGeometry;
+        if (change.type === 'position') {
+          if (!change.position || (previous.position?.x === change.position.x && previous.position.y === change.position.y)) continue;
+          updated = { ...previous, position: change.position };
+        } else {
+          if (!change.dimensions || (previous.measured?.width === change.dimensions.width && previous.measured.height === change.dimensions.height)) continue;
+          updated = { ...previous, measured: change.dimensions };
+        }
+        next ??= new Map(current);
+        next.set(change.id, updated);
+      }
+      return next ?? current;
+    });
+  }, []);
+  // React Flow resets handle bounds when a controlled node is replaced without
+  // its measurements, even when the unchanged DOM will never resize again.
+  const controlledNodes = useMemo(() => nodes.map(node => ({ ...node, ...geometry.get(node.id) })), [nodes, geometry]);
   return <div className="studio-flow-stage" aria-label={label}>
     <ReactFlow<GraphNode>
-      nodes={nodes.map(node => ({ ...node, position: positions[node.id] ?? node.position }))}
+      nodes={controlledNodes}
       edges={edges}
-      onNodesChange={updatePositions}
+      onNodesChange={updateGeometry}
       onNodeClick={(_, node) => onSelect(node.id)}
       onNodeDoubleClick={onOpen ? (_, node) => onOpen(node.id) : undefined}
       nodesConnectable={Boolean(onConnect)}
