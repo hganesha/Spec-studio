@@ -84,11 +84,11 @@ function buildTree(files: FileMeta[]) {
   return root
 }
 
-function CapabilityTree({ node, selected, onOpen, depth = 0 }: { node: TreeNode; selected: string; onOpen: (path: string) => void; depth?: number }) {
+function CapabilityTree({ node, selected, onOpen, depth = 0, prefix = 'openspec/specs/' }: { node: TreeNode; selected: string; onOpen: (path: string) => void; depth?: number; prefix?: string }) {
   return <ul className="tree-level">{[...node.children.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([slug, child]) =>
-    <li key={slug}>{child.children.size ? <details open={depth === 0 || Boolean(child.path && selected === child.path)}><summary style={{ '--depth': depth } as CSSProperties}><ChevronRight className="disclosure" size={13} /><Folder size={15} /><span>{child.label}</span></summary>
+    <li key={slug}>{child.children.size ? <details open={selected.startsWith(prefix + slug + '/')}><summary style={{ '--depth': depth } as CSSProperties}><ChevronRight className="disclosure" size={13} /><Folder size={15} /><span>{child.label}</span></summary>
       {child.path && <button className={'tree-file ' + (selected === child.path ? 'selected' : '')} style={{ '--depth': depth + 1 } as CSSProperties} onClick={() => onOpen(child.path!)}><FileText size={14} />{child.label}</button>}
-      <CapabilityTree node={child} selected={selected} onOpen={onOpen} depth={depth + 1} /></details>
+      <CapabilityTree node={child} selected={selected} onOpen={onOpen} depth={depth + 1} prefix={prefix + slug + '/'} /></details>
       : <button className={'tree-file ' + (selected === child.path ? 'selected' : '')} style={{ '--depth': depth } as CSSProperties} aria-current={selected === child.path ? 'page' : undefined} onClick={() => child.path && onOpen(child.path)}><FileText size={14} />{child.label}</button>}</li>)}</ul>
 }
 
@@ -224,7 +224,8 @@ export default function App() {
   const selected = files.find(file => file.path === path)
   const snapshot = selected && loaded?.identity === identity && loaded.file.path === path ? loaded.file : null
   const key = workspace && path ? draftId(workspace, path) : ''
-  const draft = drafts[key]
+  const storedDraft = drafts[key]
+  const draft = storedDraft && (storedDraft.steps[storedDraft.cursor] !== storedDraft.base.source || storedDraft.base.revision === selected?.revision) ? storedDraft : undefined
   const draftSource = draft?.steps[draft.cursor]
   const source = draftSource ?? snapshot?.source ?? ''
   const dirty = !!draft && draftSource !== draft.base.source
@@ -295,7 +296,7 @@ export default function App() {
     setConflict(null)
   }, [identity, path])
 
-  useEffect(() => { writeSetting('drafts', drafts) }, [drafts])
+  useEffect(() => { writeSetting('drafts', Object.fromEntries(Object.entries(drafts).filter(([, draft]) => draft.steps[draft.cursor] !== draft.base.source))) }, [drafts])
   useEffect(() => { writeSetting('panel-widths', sizes) }, [sizes])
   useEffect(() => { document.documentElement.dataset.theme = theme; writeSetting('theme', theme) }, [theme])
   useEffect(() => {
@@ -324,7 +325,8 @@ export default function App() {
   function changeSource(next: string) {
     if (!snapshot || !key || next === source || actionGuard.current) return
     setDrafts(current => {
-      const pending = current[key]
+      const candidate = current[key]
+      const pending = candidate && (candidate.steps[candidate.cursor] !== candidate.base.source || candidate.base.revision === snapshot.revision) ? candidate : undefined
       const steps = pending ? pending.steps.slice(0, pending.cursor + 1) : [snapshot.source]
       const newSteps = [...steps, next]
       // Preserve the base and the latest 24 edits or source changes.
@@ -356,6 +358,7 @@ export default function App() {
 
   async function resolveConflict(current = snapshot) {
     if (!draft || !current) return
+    if (current === snapshot && current.revision !== selected?.revision) return
     try {
       const merged = await request<{ source: string; conflicts: unknown[] }>('/api/merge', { base: draft.base.source, ours: draft.steps[draft.cursor], theirs: current.source, path })
       if (!workspaceRef.current || workspaceKey(workspaceRef.current) !== identity) return
@@ -384,9 +387,7 @@ export default function App() {
       if (workspaceRef.current && workspaceKey(workspaceRef.current) === identity) setLoaded(current => current?.file.path === path ? { identity, file: saved } : current)
       setDrafts(current => {
         if (current[key] !== draft) return current
-        const next = { ...current }
-        delete next[key]
-        return next
+        return { ...current, [key]: { ...draft, base: saved } }
       })
       setNotice('Changes saved to disk')
       await refresh()
@@ -410,7 +411,7 @@ export default function App() {
       const button = event.key.toLowerCase()
       if (button === 'k') { event.preventDefault(); setPalette('search') }
       if (button === 'p' && event.shiftKey) { event.preventDefault(); setPalette('commands') }
-      if (button === 's') { event.preventDefault(); void save() }
+      if (button === 's') { event.preventDefault(); if (!palette && !changeDialog && !conflict) void save() }
       if (view === 'document' && (button === 'z' || button === 'y') && !palette && !changeDialog && !conflict && draft) {
         const target = event.target as HTMLElement | null
         if (target?.matches('input, textarea, [contenteditable="true"]')) return
@@ -575,7 +576,7 @@ export default function App() {
       </main>
       {showInspector && <><Splitter side="right" size={sizes.right} onSize={size => setSizes(current => ({ ...current, right: Math.min(430, Math.max(230, size)) }))} /><Inspector data={workspace} file={view === 'document' ? documentFile : null} meta={view === 'document' ? selected : undefined} onOpen={onOpen} native={nativeResult} onValidate={() => void validate()} validating={validating} tab={inspectTab} onTab={setInspectTab} onCopy={value => void copy(value)} onPacket={() => void capturePacket()} packetLoading={packetLoading} /></>}
     </div>
-    <footer className="statusbar"><div className="status-left"><span><GitBranch size={13} /> {workspace ? liveBranch : '—'}</span><span><CircleDot size={13} />{files.filter(file => !file.valid).length} issues</span>{currentDrafts.length > 0 && <span>{currentDrafts.length} unsaved {currentDrafts.length === 1 ? 'draft' : 'drafts'}</span>}</div><div className="status-right"><span className="status-format">{path && (/\.ya?ml$/.test(path) ? 'YAML' : 'Markdown')}</span><span><span className={'status-dot ' + (connected ? 'live' : '')} />{connected ? 'Watching files' : 'Reconnecting'}</span><span className="status-protocol">OpenSpec{workspace?.cliVersion ? ' ' + workspace.cliVersion : ''}</span></div></footer>
+    <footer className="statusbar"><div className="status-left"><span><GitBranch size={13} /> {workspace ? liveBranch : '—'}</span><span><CircleDot size={13} />{files.filter(file => !file.valid).length} issues</span>{currentDrafts.length > 0 && <span>{currentDrafts.length} unsaved {currentDrafts.length === 1 ? 'draft' : 'drafts'}</span>}</div><div className="status-right">{view === 'document' && path && <span className="status-format">{/\.ya?ml$/.test(path) ? 'YAML' : 'Markdown'}</span>}<span><span className={'status-dot ' + (connected ? 'live' : '')} />{connected ? 'Watching files' : 'Reconnecting'}</span><span className="status-protocol">OpenSpec{workspace?.cliVersion ? ' ' + workspace.cliVersion : ''}</span></div></footer>
     {notice && <div className="toast" role="status"><CircleCheck size={17} />{notice}<IconButton label="Dismiss notification" onClick={() => setNotice('')}><X size={14} /></IconButton></div>}
     {palette && <StudioPalette key={palette} mode={palette} files={files} onOpen={onOpen} onNavigate={navigate} onClose={() => setPalette(null)} onTheme={toggleTheme} onCreate={openCreate} />}
     {changeDialog && <Modal title={changeDialog === 'create' ? 'New change' : 'Archive change'} onClose={() => { if (!busy) setChangeDialog('') }}><form className="form-dialog" onSubmit={event => { event.preventDefault(); void changeAction() }}>
