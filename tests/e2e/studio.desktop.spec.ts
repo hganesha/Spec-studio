@@ -1,0 +1,131 @@
+import { expect } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { schemaPath, sessionPath, taskPath, test } from './fixture.ts';
+
+const initialBody = 'The system SHALL issue a secure session after a user successfully authenticates. Each session MUST be scoped to the user and their active organization.';
+const revisedBody = 'The system SHALL issue a secure session after sign-in. Each session MUST be scoped to the signed-in user and their active organization.';
+
+async function openSession(page: Page, url: string) {
+  await page.goto(url);
+  const session = page.getByRole('button', { name: 'Session Management', exact: true });
+  await session.click();
+  await expect(page.getByRole('heading', { name: 'Session Management', exact: true })).toBeVisible();
+}
+
+async function openSource(page: Page) {
+  await page.getByRole('button', { name: 'Source', exact: true }).click();
+  return page.getByRole('textbox', { name: 'Document source' });
+}
+
+async function save(page: Page) {
+  const response = page.waitForResponse((value) => value.request().method() === 'POST' && new URL(value.url()).pathname === '/api/save');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  expect((await response).ok()).toBe(true);
+}
+
+test('structured edit and source round trip preserve every unrelated byte', async ({ studio, page }) => {
+  await openSession(page, studio.url);
+  const original = await studio.read(sessionPath);
+  expect(await studio.git('status', '--porcelain')).toBe('');
+  await page.getByRole('button', { name: 'Edit requirement Create authenticated sessions' }).click();
+  await page.getByRole('textbox', { name: 'Requirement description' }).fill(revisedBody);
+  await page.getByRole('button', { name: 'Apply to draft' }).click();
+  const source = await openSource(page);
+  const expected = original.replace(initialBody, revisedBody);
+  await expect(source).toHaveValue(expected);
+  expect(await studio.read(sessionPath)).toBe(original);
+
+  await save(page);
+  expect(await studio.read(sessionPath)).toBe(expected);
+  expect(await studio.git('diff', '--name-only')).toBe(sessionPath);
+  const native = await studio.cli('validate', 'identity/session-management', '--type', 'spec', '--strict') as {
+    summary: { totals: { failed: number } };
+  };
+  expect(native.summary.totals.failed).toBe(0);
+});
+
+test('external CLI creation and source edits appear without reloading', async ({ page, studio }) => {
+  await openSession(page, studio.url);
+  const source = await openSource(page);
+  const updated = (await studio.read(sessionPath)).replace('active organization.', 'active workspace organization.');
+  await studio.write(sessionPath, updated);
+  await expect(source).toHaveValue(updated);
+
+  await studio.cli('new', 'change', 'review-session-notes');
+  await expect(page.getByText(/review.session.notes/i).first()).toBeVisible();
+});
+
+test('stale source draft waits for explicit merge before saving', async ({ page, studio }) => {
+  await openSession(page, studio.url);
+  const source = await openSource(page);
+  const original = await studio.read(sessionPath);
+  await source.fill(original.replace(initialBody, revisedBody));
+
+  const external = original.replace('30 minutes of inactivity', '45 minutes of inactivity');
+  await studio.write(sessionPath, external);
+  await expect(page.getByText('The file changed on disk while you were editing.')).toBeVisible();
+  await expect(source).toHaveValue(original.replace(initialBody, revisedBody));
+  expect(await studio.read(sessionPath)).toBe(external);
+
+  await page.getByRole('button', { name: 'Resolve conflict', exact: true }).click();
+  await page.getByRole('button', { name: 'Use merged draft', exact: true }).click();
+  const combined = external.replace(initialBody, revisedBody);
+  await expect(source).toHaveValue(combined);
+  expect(await studio.read(sessionPath)).toBe(external);
+  await save(page);
+  expect(await studio.read(sessionPath)).toBe(combined);
+});
+
+async function openSearchResult(page: Page, path: string) {
+  await page.getByRole('button', { name: 'Search workspace', exact: true }).click();
+  const search = page.getByRole('dialog', { name: 'Search workspace' });
+  await search.getByRole('textbox').fill(path);
+  await search.getByRole('button').filter({ hasText: path }).first().click();
+  await expect(search).not.toBeVisible();
+}
+
+test('task completion touches only the native checkbox and updates progress', async ({ page, studio }) => {
+  await openSession(page, studio.url);
+  await openSearchResult(page, taskPath);
+  const original = await studio.read(taskPath);
+  const task = page.getByRole('checkbox', { name: /Add the revoke control to session settings/ });
+  await expect(task).not.toBeChecked();
+  await task.check();
+  await expect(page.getByText('2 of 3 tasks completed')).toBeVisible();
+  expect(await studio.read(taskPath)).toBe(original);
+
+  await save(page);
+  expect(await studio.read(taskPath)).toBe(original.replace('- [ ] 1.2', '- [x] 1.2'));
+  expect(await studio.git('diff', '--name-only')).toBe(taskPath);
+});
+
+test('effective preview and semantic diff inspect a native multi-operation delta', async ({ page, studio }) => {
+  await openSession(page, studio.url);
+  await openSearchResult(page, 'openspec/changes/billing-webhook-retry/specs/billing/webhook-delivery/spec.md');
+  await page.getByRole('button', { name: 'Effective preview', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Current', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Proposed', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Retry transient failures/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Semantic diff', exact: true }).click();
+  await expect(page.getByText('Retry transient failures', { exact: true })).toBeVisible();
+  expect(await studio.git('status', '--porcelain')).toBe('');
+});
+
+test('workflow canvas saves an artifact edit in valid native YAML', async ({ page, studio }) => {
+  await openSession(page, studio.url);
+  const original = await studio.read(schemaPath);
+  await page.getByRole('button', { name: 'Workflow schemas', exact: true }).click();
+  await page.getByRole('button', { name: /release-gated/ }).click();
+  await page.getByRole('button', { name: 'Select release-check', exact: true }).click();
+  const description = 'Record release evidence and define when rollout can proceed.';
+  await page.getByRole('textbox', { name: 'Artifact description' }).fill(description);
+  await page.getByRole('button', { name: 'Apply changes', exact: true }).click();
+
+  expect(await studio.read(schemaPath)).toBe(original);
+  await save(page);
+  const after = await studio.read(schemaPath);
+  expect(after).toContain(description);
+  expect(after).toContain('# Release review extends the standard proposal-to-tasks workflow.');
+  expect(after.replace(description, 'Record evidence and define the rollout gate.')).toBe(original);
+  await studio.cli('schema', 'validate', 'release-gated');
+});

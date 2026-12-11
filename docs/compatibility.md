@@ -8,7 +8,7 @@
 | **2.3.0 npm release, beta stores** | Registered standalone stores, config-only root pointers, global defaults, and reference stores | Open a standalone store checkout directly as a workspace if it has local specs and changes. Automatic store selection and multi-store links are outside the repository-local compatibility baseline. |
 | **2.x releases other than 2.3.0** | Recognizable repository-local Markdown and YAML can be inspected using Studio's source projection | Use the pinned CLI for lifecycle operations. Other versions' JSON contracts and version-specific behavior are unverified. |
 | **1.x releases** | Standard spec and delta Markdown may carry forward unchanged | Compatibility is unverified. Legacy project files and proposal-embedded formats require native migration or manual review. |
-| **Repository HEAD e6dd0c8** | Official source, tests, bundled schemas, and agent contract | Inspected for architecture and behavior. Verification used the npm release, from Node 24.22.3. |
+| **Repository HEAD e6dd0c8** | Official source, tests, bundled schemas, and agent contract | Inspected for architecture and behavior. The npm release validated all 53 planning items at this commit in normal mode. Strict validation flagged seven upstream specifications for descriptions over 500 characters. Both runs used Node 24.22.3. |
 
 The selected workspace had no existing application checkout or reusable editor, graph, or orchestration code. Development uses a dedicated `openspec-studio` repository and isolated implementation worktrees.
 
