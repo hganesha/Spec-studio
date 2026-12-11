@@ -1,0 +1,37 @@
+.evidence-preview {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px;
+}
+
+.evidence-preview-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.evidence-preview-heading > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.evidence-preview p {
+  margin: 12px 0;
+}
+
+.evidence-preview pre {
+  max-height: 40vh;
+  overflow: auto;
+  padding: 14px;
+  margin: 0;
+  background: var(--surface-muted, var(--surface));
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  line-height: 1.5;
+  font-size: 12px;
+}
+
+.trace-row > :last-child {
+  overflow-wrap: anywhere;
+}

@@ -69,6 +69,7 @@ export interface TraceLink {
   line: number
   label: string
   target: string
+  resolvedPath?: string
   kind: string
 }
 

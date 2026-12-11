@@ -1,5 +1,6 @@
 import { Activity as ActivityIcon, Archive, ArrowDownRight, ArrowRight, BookOpen, Box, Check, CheckCheck, ChevronRight, CircleAlert, CircleCheck, FileText, GitCommitHorizontal, GitPullRequest, Link2, Plus, SearchX, Workflow } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import './trace-evidence.css'
 import type { Activity, FileMeta, HistoryData, TraceLink, WorkspaceData } from './contracts.ts'
 import { capabilityOf, changesIn, fileName, labelPath, request, shortDate, titleOf } from './workspace-ui.ts'
 
@@ -82,17 +83,81 @@ export function HistoryView({ files, onOpen, refreshKey }: { files: FileMeta[]; 
   </div>
 }
 
+interface EvidenceSnapshot {
+  path: string
+  source: string
+  head: string
+}
+
+function EvidencePreview({ path, refreshKey, onClose }: { path: string; refreshKey: string; onClose: () => void }) {
+  const [snapshot, setSnapshot] = useState<EvidenceSnapshot>()
+  const [error, setError] = useState('')
+  const panel = useRef<HTMLElement>(null)
+
+  useEffect(() => { panel.current?.scrollIntoView({ block: 'nearest' }) }, [path])
+
+  useEffect(() => {
+    const abort = new AbortController()
+    setSnapshot(undefined)
+    setError('')
+    request<EvidenceSnapshot>('/api/evidence?path=' + encodeURIComponent(path), undefined, abort.signal)
+      .then(value => { if (!abort.signal.aborted) setSnapshot(value) })
+      .catch(reason => { if (!abort.signal.aborted) setError(String(reason.message)) })
+    return () => abort.abort()
+  }, [path, refreshKey])
+
+  return <section ref={panel} className="view-section evidence-preview" aria-label="Tracked source preview">
+    <div className="evidence-preview-heading">
+      <div><h2>Tracked source</h2><code>{path}</code></div>
+      <button className="button" onClick={onClose}>Close preview</button>
+    </div>
+    {error && <p role="alert">{error}</p>}
+    {!snapshot && !error && <p role="status">Reading Git source…</p>}
+    {snapshot && <>
+      <p>Git revision <code title={snapshot.head}>{snapshot.head.slice(0, 12)}</code></p>
+      <pre><code>{snapshot.source}</code></pre>
+    </>}
+  </section>
+}
+
 export function TraceabilityView({ onOpen, files, refreshKey }: { onOpen: OpenFile; files: FileMeta[]; refreshKey: string }) {
   const [links, setLinks] = useState<TraceLink[]>()
   const [error, setError] = useState('')
+  const [evidencePath, setEvidencePath] = useState('')
   useEffect(() => {
     const abort = new AbortController()
-    request<{ links: TraceLink[] }>('/api/traceability', undefined, abort.signal).then(data => { setLinks(data.links); setError('') }).catch(reason => { if (!abort.signal.aborted) setError(String(reason.message)) })
+    request<{ links: TraceLink[] }>('/api/traceability', undefined, abort.signal)
+      .then(data => { setLinks(data.links); setError('') })
+      .catch(reason => { if (!abort.signal.aborted) setError(String(reason.message)) })
     return () => abort.abort()
   }, [refreshKey])
-  return <div className="workspace-view"><ViewHeading icon={<Link2 size={22} />} title="Traceability" detail="Follow references from specification artifacts to requirements, code, and tests." />
+
+  function target(link: TraceLink) {
+    const path = link.resolvedPath
+    if (path) {
+      const nativeFile = files.some(file => file.path === path)
+      const select = nativeFile ? () => onOpen(path) : () => setEvidencePath(path)
+      return <button className="text-button mono" onClick={select}
+        aria-pressed={nativeFile ? undefined : evidencePath === path}>{link.target}</button>
+    }
+    if (link.kind === 'external' && /^https?:\/\//i.test(link.target)) {
+      return <a className="text-button mono" href={link.target} target="_blank" rel="noreferrer">{link.target}</a>
+    }
+    return <code>{link.target}</code>
+  }
+
+  return <div className="workspace-view">
+    <ViewHeading icon={<Link2 size={22} />} title="Traceability" detail="Follow references from specification artifacts to requirements, code, and tests." />
     {error && <div role="alert" className="inline-notice warning"><CircleAlert size={17} />{error}</div>}
     {!links && !error && <p className="muted">Indexing references…</p>}
-    {links && (links.length ? <div className="row-list">{links.map((link, index) => <div key={link.path + link.line + index} className="data-row trace-row"><Link2 size={16} /><div><strong>{link.label}</strong><button className="text-button mono" onClick={() => onOpen(link.path)}>{link.path}:{link.line}</button></div><span className="chip">{link.kind}</span>{files.some(file => file.path === link.target) ? <button className="text-button mono" onClick={() => onOpen(link.target)}>{link.target}</button> : <code>{link.target}</code>}</div>)}</div> : <Empty title="No traceability links found" detail="Markdown file references in OpenSpec documents are indexed here." />)}
+    {evidencePath && <EvidencePreview path={evidencePath} refreshKey={refreshKey} onClose={() => setEvidencePath('')} />}
+    {links && (links.length ? <div className="row-list">
+      {links.map((link, index) => <div key={link.path + link.line + index} className="data-row trace-row">
+        <Link2 size={16} />
+        <div><strong>{link.label}</strong><button className="text-button mono" onClick={() => onOpen(link.path)}>{link.path}:{link.line}</button></div>
+        <span className="chip">{link.kind}</span>
+        {target(link)}
+      </div>)}
+    </div> : <Empty title="No traceability links found" detail="Markdown file references in OpenSpec documents are indexed here." />)}
   </div>
 }

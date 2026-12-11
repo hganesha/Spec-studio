@@ -179,3 +179,17 @@ test('a branch switch keeps its own disk version and preserves the original bran
   await save(page);
   expect(await studio.read(sessionPath)).toBe(draft);
 });
+
+test('traceability resolves and opens native links and Git-pinned code evidence', async ({ page, studio }) => {
+  await openSession(page, studio.url);
+  await page.getByRole('button', { name: 'Traceability', exact: true }).click();
+  await page.getByRole('button', { name: '../../../../src/session-policy.mjs', exact: true }).click();
+  const preview = page.getByRole('region', { name: 'Tracked source preview', exact: true });
+  await expect(preview.getByText(/export function isExpired/)).toBeVisible();
+  await expect(preview.getByText((await studio.git('rev-parse', 'HEAD')).slice(0, 12))).toBeVisible();
+  await preview.getByRole('button', { name: 'Close preview', exact: true }).click();
+  await expect(preview).not.toBeVisible();
+
+  await page.getByRole('button', { name: '../../../changes/add-session-revocation/tasks.md', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Add Session Revocation Tasks', exact: true })).toBeVisible();
+});
