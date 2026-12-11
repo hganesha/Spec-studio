@@ -7,7 +7,7 @@ import websocket from '@fastify/websocket';
 import { z, ZodError } from 'zod';
 import { Workspace, mergeText } from '../../packages/sync/index.ts';
 import type { Activity } from '../../packages/sync/index.ts';
-import { archiveChange, createChange, history, nativeSchemas, search, traceability, validateNative, workPacket } from '../../packages/integrations/index.ts';
+import { archiveChange, createChange, deltaOverlaps, history, nativeSchemas, readEvidence, search, traceability, validateNative, workPacket } from '../../packages/integrations/index.ts';
 import { makeDemo } from './demo.ts';
 
 const source = z.string().max(2_000_000);
@@ -61,11 +61,16 @@ export async function createServer(root: string, options: { demo?: boolean; logg
       : failure.message, current: failure.current, context: failure.context });
   });
 
-  app.get('/api/workspace', async () => ({
-    name: basename(directory), ...(await workspace.context()), demo: options.demo === true, cliVersion: '2.3.0',
-    files: workspace.list().map(({ source: _source, lastValid: _lastValid, ...file }) => file),
-    activity,
-  }));
+  app.get('/api/workspace', async () => {
+    const context = await workspace.context();
+    const files = workspace.list();
+    return {
+      name: basename(directory), ...context, demo: options.demo === true, cliVersion: '2.3.0',
+      files: files.map(({ source: _source, lastValid: _lastValid, ...file }) => file),
+      overlaps: deltaOverlaps(files),
+      activity,
+    };
+  });
   app.get('/api/file', async (request, reply) => {
     const query = z.object({ path }).parse(request.query);
     const file = await workspace.read(query.path);
@@ -86,6 +91,10 @@ export async function createServer(root: string, options: { demo?: boolean; logg
   });
   app.get('/api/history', () => history(directory));
   app.get('/api/traceability', () => ({ links: traceability(workspace.list()) }));
+  app.get('/api/evidence', async (request) => {
+    const query = z.object({ path }).parse(request.query);
+    return readEvidence(directory, query.path);
+  });
   app.get('/api/search', async (request) => {
     const { q } = z.object({ q: z.string().max(400) }).parse(request.query);
     return { results: search(workspace.list(), q) };

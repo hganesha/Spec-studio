@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstat, readFile, readdir } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import { basename, join, posix, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { promisify } from 'node:util';
 import { parse } from 'yaml';
+import { parseSpec } from '../spec/index.ts';
 
 const exec = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -60,6 +61,8 @@ async function assertLocalPlanningHome(root: string): Promise<void> {
 
 export async function validateNative(root: string, path?: string, strict = false): Promise<NativeResult> {
   await assertLocalPlanningHome(root);
+  const schema = path?.match(/^openspec\/schemas\/([^/]+)\/schema\.ya?ml$/u)?.[1];
+  if (schema) return runNative(root, ['schema', 'validate', '--json', '--', schema]);
   const spec = path?.match(specPath)?.[1];
   const change = path?.match(changePath)?.[1];
   const options = spec
@@ -130,27 +133,78 @@ export function search(files: SourceFile[], query: string, limit = 100) {
 }
 
 export function traceability(files: SourceFile[]) {
-  const links: { path: string; line: number; label: string; target: string; kind: string }[] = [];
+  const links: { path: string; line: number; label: string; target: string; kind: string; resolvedPath?: string }[] = [];
   for (const file of files) {
     let heading = basename(file.path);
     for (const [index, line] of file.source.split(/\r?\n/u).entries()) {
       const title = line.match(/^#{2,4}\s+(?:(?:Requirement|Scenario):\s*)?(.+)/u)?.[1];
       if (title) heading = title;
       const seen = new Set<string>();
-      const emit = (label: string, target: string) => {
+      const emit = (label: string, target: string, relative: boolean) => {
         if (seen.has(target)) return;
         seen.add(target);
         const kind = /(^|\/)(tests?|__tests__)(\/|$)|\.(spec|test)\.[\w]+(?:#|$)/u.test(target)
           ? 'test' : /tasks\.md(?:#|$)/u.test(target) ? 'task'
             : /spec\.md(?:#|$)/u.test(target) ? 'requirement'
               : /^https?:\/\//u.test(target) ? 'external' : 'code';
-        links.push({ path: file.path, line: index + 1, label, target, kind });
+        const value = target.split(/[?#]/u)[0];
+        const candidate = !value && target.startsWith('#') ? file.path
+          : relative ? posix.join(posix.dirname(file.path), value) : posix.normalize(value);
+        const resolvedPath = value.startsWith('/') || /^[a-z][a-z0-9+.-]*:/iu.test(value) ||
+          candidate.startsWith('../') || candidate === '..' || !candidate ? undefined : candidate;
+        links.push({ path: file.path, line: index + 1, label, target, kind, resolvedPath });
       };
-      for (const match of line.matchAll(/\[([^\]]+)\]\(([^\s)]+)\)/gu)) emit(match[1], match[2]);
-      for (const match of line.matchAll(/`((?:[\w.-]+\/)+[\w.-]+\.[\w]+(?:#[\w.-]+)?)`/gu)) emit(heading, match[1]);
+      for (const match of line.matchAll(/\[([^\]]+)\]\(([^\s)]+)\)/gu)) emit(match[1], match[2], true);
+      for (const match of line.matchAll(/`((?:[\w.-]+\/)+[\w.-]+\.[\w]+(?:#[\w.-]+)?)`/gu)) emit(heading, match[1], false);
     }
   }
   return links;
+}
+
+export async function readEvidence(root: string, path: string) {
+  if (!path || /[\\:\x00-\x1f]/u.test(path) || path.startsWith('/') ||
+      path.split('/').some(part => part === '.' || part === '..' || part === '.git' || part === '')) {
+    throw Object.assign(new Error('Evidence must be a Git-tracked project path.'), { statusCode: 400 });
+  }
+  try {
+    const { stdout: ref } = await exec('git', ['rev-parse', '--verify', 'HEAD'], { cwd: root, timeout: 5000 });
+    const head = ref.trim();
+    if (!/^[a-f0-9]{40,64}$/u.test(head)) throw new Error('Git HEAD is unavailable.');
+    const { stdout } = await exec('git', ['cat-file', 'blob', `${head}:${path}`], {
+      cwd: root, timeout: 5000, maxBuffer: 320_000, encoding: 'buffer',
+    });
+    if (stdout.includes(0)) throw new Error('The linked file is binary.');
+    return { path, head, source: new TextDecoder('utf-8', { fatal: true }).decode(stdout) };
+  } catch {
+    throw Object.assign(new Error('This linked text file is unavailable in the current Git revision.'), { statusCode: 404 });
+  }
+}
+
+interface DeltaTouch { id: string; path: string; operation: string }
+interface DeltaOverlap { capability: string; requirement: string; changes: DeltaTouch[] }
+
+export function deltaOverlaps(files: SourceFile[]): DeltaOverlap[] {
+  const groups = new Map<string, DeltaOverlap>();
+  for (const file of files) {
+    const match = file.path.match(/^openspec\/changes\/(?!archive\/)([^/]+)\/specs\/(.+)\/spec\.md$/u);
+    if (!match) continue;
+    const [, id, capability] = match;
+    const doc = parseSpec(file.source, file.path);
+    const touch = (requirement: string, operation: string) => {
+      const key = JSON.stringify([capability, requirement]);
+      const group = groups.get(key) ?? { capability, requirement, changes: [] };
+      if (!group.changes.some(change => change.id === id)) group.changes.push({ id, path: file.path, operation });
+      groups.set(key, group);
+    };
+    for (const requirement of doc.requirements) {
+      if (requirement.operation !== 'BASE' && requirement.canonical) touch(requirement.name, requirement.operation);
+    }
+    for (const rename of doc.renames) {
+      touch(rename.from, 'RENAMED');
+      touch(rename.to, 'RENAMED');
+    }
+  }
+  return [...groups.values()].filter(group => group.changes.length > 1);
 }
 
 export function workPacket(context: { head: string | null; branch: string }, files: SourceFile[]) {

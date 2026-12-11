@@ -11,7 +11,7 @@
     "start": "node apps/server/server.ts",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run && node --test sample/test/*.test.mjs",
     "test:e2e": "playwright test",
     "mcp": "node packages/mcp/server.ts",
     "build:sdk": "tsc -p tsconfig.sdk.json && node scripts/package-sdk.mjs"
