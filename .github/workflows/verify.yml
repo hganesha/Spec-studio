@@ -1,0 +1,30 @@
+name: Verify
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npx playwright install --with-deps chromium
+      - run: npm run typecheck && npm test && npm run build:sdk
+      - run: npm run test:e2e
+  macos-development-app:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: scripts/build-macos.sh
+      - run: ditto -c -k --sequesterRsrc --keepParent "dist-macos/OpenSpec Studio.app" dist-macos/openspec-studio-macos.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openspec-studio-macos-development
+          path: dist-macos/openspec-studio-macos.zip

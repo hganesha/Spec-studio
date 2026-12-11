@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+repository="${1-}"
+if [[ -n "$repository" && "$repository" != --demo ]]; then
+  repository="$(cd "$repository" && pwd -P)"
+fi
+cd "$(dirname "$0")/.."
+if [[ ! -x node_modules/.bin/vite ]]; then npm ci --ignore-scripts; fi
+npm run build
+if [[ -n "$repository" && "$repository" != --demo ]]; then
+  exec node apps/server/server.ts "$repository"
+fi
+exec node apps/server/server.ts --demo

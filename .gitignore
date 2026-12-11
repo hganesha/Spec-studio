@@ -6,3 +6,5 @@ test-results/
 *.log
 .DS_Store
 target/
+dist-macos/
+dist-sdk/
