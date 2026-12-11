@@ -13,3 +13,5 @@ openspec schema validate release-gated
 ```
 
 Run archive experiments in a disposable copy. A copy initialized with Git can also be used to exercise revision checks, branch switching, and external file watching.
+
+The session management specification links to an executable example of the expiration policy. Run `node --test test/session-policy.test.mjs` from this directory to verify the inactivity and maximum-lifetime thresholds.

@@ -49,3 +49,9 @@ The system SHALL show users their active sessions, including device, approximate
 - [Audit Event Stream](../../audit/event-stream/spec.md) records session lifecycle events.
 
 <!-- Keep these links relative so they work in Git hosting previews. -->
+
+## Verification references
+
+- [Session expiration implementation](../../../src/session-policy.mjs)
+- [Session expiration scenarios](../../../test/session-policy.test.mjs)
+- [Session revocation tasks](../../changes/add-session-revocation/tasks.md)
