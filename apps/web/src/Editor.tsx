@@ -258,24 +258,42 @@ function RequirementList({ requirements, commit }: { requirements: Requirement[]
   </div>
 }
 
-function AddRequirement({ delta, commit, close }: { delta: boolean; commit: Commit; close: () => void }) {
+function AddRequirement({ delta, baseline, commit, close }: { delta: boolean; baseline: Document | null; commit: Commit; close: () => void }) {
   const [operation, setOperation] = useState<Requirement['operation']>(delta ? 'ADDED' : 'BASE')
   const [name, setName] = useState('')
   const [text, setText] = useState('')
   const [scenario, setScenario] = useState('')
   const [steps, setSteps] = useState('- **WHEN** \n- **THEN** ')
+  const [copied, setCopied] = useState<Requirement>()
   const remove = operation === 'REMOVED'
+  const modifying = operation === 'MODIFIED'
+  const chooseExisting = baseline && (remove || modifying)
   function submit(event: FormEvent) {
     event.preventDefault()
-    if (commit({ type: 'add-requirement', name, text, operation, scenarios: remove ? [] : [{ name: scenario, text: steps }] })) close()
+    const scenarios = remove ? [] : copied?.scenarios ?? [{ name: scenario, text: steps }]
+    if (commit({ type: 'add-requirement', name, text, operation, scenarios })) close()
   }
   return <form className="ose-detail-form ose-add-requirement" onSubmit={submit}>
-    {delta && <label>Operation<select value={operation} onChange={(event) => setOperation(event.target.value as Requirement['operation'])}>
+    {delta && <label>Operation<select value={operation} onChange={(event) => {
+      setOperation(event.target.value as Requirement['operation'])
+      setName('')
+      setText('')
+      setCopied(undefined)
+    }}>
       <option value="ADDED">Add requirement</option><option value="MODIFIED">Modify requirement</option><option value="REMOVED">Remove requirement</option>
     </select></label>}
-    <label>Requirement name<input autoFocus required value={name} onChange={(event) => setName(event.target.value)} /></label>
+    {chooseExisting ? <label>Requirement name<select required value={name} onChange={(event) => {
+      const existing = baseline.requirements.find((requirement) => requirement.name === event.target.value)
+      setName(event.target.value)
+      setText(modifying ? existing?.text ?? '' : '')
+      setCopied(modifying ? existing : undefined)
+    }}>
+      <option value="">Select a current requirement</option>
+      {baseline.requirements.map((requirement) => <option key={requirement.id} value={requirement.name}>{requirement.name}</option>)}
+    </select></label> : <label>Requirement name<input autoFocus required value={name} onChange={(event) => setName(event.target.value)} /></label>}
     <label>{remove ? 'Reason and migration' : 'Requirement description'}<textarea required rows={3} value={text} onChange={(event) => setText(event.target.value)} placeholder={remove ? '**Reason**: …\n**Migration**: …' : 'The system SHALL…'} /></label>
-    {!remove && <>
+    {copied && <p className="ose-muted">The modification includes all {copied.scenarios.length} existing scenarios. Edit them in the draft after adding the requirement.</p>}
+    {!remove && !copied && <>
       <label>Scenario name<input required value={scenario} onChange={(event) => setScenario(event.target.value)} /></label>
       <label>Scenario steps<textarea required rows={4} value={steps} onChange={(event) => setSteps(event.target.value)} /></label>
     </>}
@@ -286,14 +304,19 @@ function AddRequirement({ delta, commit, close }: { delta: boolean; commit: Comm
   </form>
 }
 
-function StructuredSpec({ document, commit }: { document: Document; commit: Commit }) {
+function StructuredSpec({ document, baseline, newCapability, commit }: {
+  document: Document
+  baseline: Document | null
+  newCapability: boolean
+  commit: Commit
+}) {
   const [purposeEditing, setPurposeEditing] = useState(false)
   const [adding, setAdding] = useState(false)
   const [query, setQuery] = useState('')
   const requirements = document.requirements.filter((requirement) =>
     [requirement.name, requirement.text, ...requirement.scenarios.map((scenario) => scenario.name)].some((text) => text.toLowerCase().includes(query.trim().toLowerCase())))
   return <div className="ose-document">
-    {(document.purposeSpan || document.kind !== 'delta') && <section className="ose-purpose">
+    {(document.purposeSpan || document.kind !== 'delta' || newCapability) && <section className="ose-purpose">
       <div className="ose-section-heading">
         <h2><BookOpen size={16} /> Purpose</h2>
         <button type="button" className="ose-icon" title="Edit purpose" aria-label="Edit purpose" onClick={() => setPurposeEditing(true)}><Edit3 size={14} /></button>
@@ -310,7 +333,7 @@ function StructuredSpec({ document, commit }: { document: Document; commit: Comm
           <button type="button" className="ose-button" onClick={() => setAdding(true)}><Plus size={15} /> Add requirement</button>
         </div>
       </div>
-      {adding && <AddRequirement delta={document.kind === 'delta'} commit={commit} close={() => setAdding(false)} />}
+      {adding && <AddRequirement delta={document.kind === 'delta'} baseline={baseline} commit={commit} close={() => setAdding(false)} />}
       {requirements.length ? <RequirementList requirements={requirements} commit={commit} /> : <p className="ose-empty">{query ? 'No requirements match this filter.' : 'No requirement blocks in this file.'}</p>}
     </section>
   </div>
@@ -339,43 +362,52 @@ function SourceEditor({ source, onChange }: { source: string; onChange: (source:
   </section>
 }
 
-function Effective({ document, basePath, files, onOpen, mode }: {
-  document: Document
-  basePath: string
-  files: EditorProps['files']
-  onOpen: EditorProps['onOpen']
-  mode: 'preview' | 'diff'
-}) {
-  const baseMeta = files.find((file) => file.path === basePath)
-  const [result, setResult] = useState<{ revision: string; source?: string; error?: string }>()
-  const revision = baseMeta?.revision
+function useBaseline(basePath: string | undefined, revision: string | undefined) {
+  const [result, setResult] = useState<{ key: string; document?: Document; error?: string; previous?: boolean }>()
+  const key = basePath && revision ? `${basePath}:${revision}` : undefined
   useEffect(() => {
-    if (!revision) return
+    if (!basePath || !key) return
     const controller = new AbortController()
     fetch(`/api/file?path=${encodeURIComponent(basePath)}`, { ...requestOptions, signal: controller.signal })
       .then(async (response) => {
-        const body = await response.json()
+        const body = await response.json() as EditorProps['file'] & { message?: string }
         if (!response.ok) throw new Error(body.message ?? 'Could not read the current specification.')
-        return body as { source: string; revision: string }
+        const fallback = typeof body.lastValid === 'string' ? body.lastValid : body.lastValid?.source
+        const source = body.valid === false ? fallback : body.source
+        if (source === undefined) throw new Error('The current specification has no valid revision to preview.')
+        return { key, document: parseSpec(source, basePath), previous: body.valid === false }
       })
-      .then((value) => setResult(value))
-      .catch((error: Error) => { if (error.name !== 'AbortError') setResult({ revision, error: error.message }) })
+      .then(setResult)
+      .catch((error: Error) => { if (error.name !== 'AbortError') setResult({ key, error: error.message }) })
     return () => controller.abort()
-  }, [basePath, revision])
-  if (revision && revision !== result?.revision) return <p className="ose-empty" role="status">Reading the current specification…</p>
-  if (revision && result?.error) return <p className="ose-empty" role="alert">{result.error}</p>
-  const base = revision && result?.source !== undefined ? parseSpec(result.source, basePath) : null
+  }, [basePath, key])
+  const current = key && result?.key === key ? result : undefined
+  return { base: current?.document ?? null, previous: current?.previous, error: current?.error, loading: Boolean(key && !current) }
+}
+
+function Effective({ document, baseline, basePath, onOpen, mode }: {
+  document: Document
+  baseline: ReturnType<typeof useBaseline>
+  basePath: string
+  onOpen: EditorProps['onOpen']
+  mode: 'preview' | 'diff'
+}) {
+  const { base, error, loading, previous } = baseline
+  if (loading) return <p className="ose-empty" role="status">Reading the current specification…</p>
+  if (error) return <p className="ose-empty" role="alert">{error}</p>
   const effective = applyDelta(base, document)
-  const diff = effective.document ? semanticDiff(base ?? parseSpec('', basePath), effective.document, effective.renames) : []
+  const failed = effective.diagnostics.some((diagnostic) => diagnostic.severity === 'error')
+  const diff = !failed && effective.document ? semanticDiff(base ?? parseSpec('', basePath), effective.document, effective.renames) : []
   return <div className="ose-document ose-effective">
     <div className="ose-section-heading">
       <h2>{mode === 'diff' ? 'Semantic diff' : 'Effective specification'}</h2>
       {base && <button type="button" className="ose-text-button" onClick={() => onOpen(basePath)}>Open current spec <ArrowRight size={14} /></button>}
     </div>
+    {previous && <p className="ose-empty" role="status">The current file is invalid. This preview uses its last valid revision.</p>}
     {effective.diagnostics.length > 0 && <ul className="ose-diagnostics">
       {effective.diagnostics.map((diagnostic, index) => <li key={index}>{diagnostic.message}</li>)}
     </ul>}
-    {!effective.document ? <p className="ose-empty">Resolve the delta diagnostics to preview proposed behavior.</p> : mode === 'diff' ? <div className="ose-diff">
+    {failed ? <p className="ose-empty">Resolve the delta diagnostics to preview proposed behavior.</p> : mode === 'diff' ? <div className="ose-diff">
       {diff.length ? diff.map((item, index) => <article key={`${item.name}:${index}`} className="ose-diff-item">
         <header><span className={`ose-operation ${item.type}`}>{item.type}</span><h3>{item.name}</h3></header>
         <div className="ose-diff-columns">
@@ -457,7 +489,10 @@ function DocumentEditor({ path, isSpec, source, onChange, mode, files, onOpen }:
   const [deltaMode, setDeltaMode] = useState<'delta' | 'preview' | 'diff'>('delta')
   const [error, setError] = useState<string | null>(null)
   const document = useMemo(() => isSpec ? parseSpec(source, path) : null, [isSpec, path, source])
-  const basePath = path.match(/^openspec\/changes\/(?:archive\/)?[^/]+\/specs\/(.+)$/)?.[1]
+  const capabilityFile = path.match(/^openspec\/changes\/(?:archive\/)?[^/]+\/specs\/(.+)$/)?.[1]
+  const basePath = capabilityFile ? `openspec/specs/${capabilityFile}` : undefined
+  const baseRevision = files.find((file) => file.path === basePath)?.revision
+  const baseline = useBaseline(basePath, baseRevision)
   if (mode === 'source' || !path.endsWith('.md')) return <SourceEditor source={source} onChange={onChange} />
   if (!document) return <MarkdownEditor path={path} source={source} onChange={onChange} />
   const commit: Commit = (command) => {
@@ -478,8 +513,8 @@ function DocumentEditor({ path, isSpec, source, onChange, mode, files, onOpen }:
     </div>}
     {error && <div className="ose-error" role="alert"><span>{error}</span><button className="ose-icon" type="button" aria-label="Dismiss editor error" onClick={() => setError(null)}><X size={15} /></button></div>}
     {deltaMode === 'delta' || !basePath ? <>
-      <StructuredSpec document={document} commit={commit} />
+      <StructuredSpec document={document} baseline={baseline.base} newCapability={Boolean(basePath && !baseRevision)} commit={commit} />
       {document.kind === 'delta' && <DeltaRenames document={document} commit={commit} />}
-    </> : <Effective document={document} basePath={`openspec/specs/${basePath}`} files={files} onOpen={onOpen} mode={deltaMode} />}
+    </> : <Effective document={document} baseline={baseline} basePath={basePath} onOpen={onOpen} mode={deltaMode} />}
   </div>
 }
