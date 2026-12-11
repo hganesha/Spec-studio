@@ -52,6 +52,6 @@ The system SHALL show users their active sessions, including device, approximate
 
 ## Verification references
 
-- [Session expiration implementation](../../../src/session-policy.mjs)
-- [Session expiration scenarios](../../../test/session-policy.test.mjs)
-- [Session revocation tasks](../../changes/add-session-revocation/tasks.md)
+- [Session expiration implementation](../../../../src/session-policy.mjs)
+- [Session expiration scenarios](../../../../test/session-policy.test.mjs)
+- [Session revocation tasks](../../../changes/add-session-revocation/tasks.md)
