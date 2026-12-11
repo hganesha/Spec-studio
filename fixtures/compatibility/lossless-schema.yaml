@@ -1,0 +1,20 @@
+# Keep this comment and scalar style.
+name: lossless
+version: 1
+description: >-
+  This folded block is unrelated to graph mutations.
+artifacts:
+  - id: proposal  # the first artifact
+    generates: 'proposal.md'
+    description: Initial proposal
+    template: proposal.md
+    requires: []
+  - id: tasks
+    generates: tasks.md
+    description: Verification tasks
+    template: tasks.md
+    requires: [ proposal ] # preserve uncommon spacing when untouched
+apply:
+  requires:
+    - tasks
+  tracks: tasks.md

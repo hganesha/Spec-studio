@@ -1,0 +1,13 @@
+# OpenOps project defaults.
+schema: spec-driven
+context: |
+  OpenOps Platform is a multi-tenant operations workspace.
+  Every organization owns its access policies, audit events, and billing configuration.
+rules:
+  proposal:
+    - Describe the affected capability paths explicitly.
+  specs:
+    - State externally visible behavior.
+    - Include a WHEN and THEN for every scenario.
+  tasks:
+    - Include an observable verification step in each task.

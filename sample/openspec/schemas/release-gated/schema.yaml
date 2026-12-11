@@ -1,0 +1,34 @@
+# Release review extends the standard proposal-to-tasks workflow.
+name: release-gated
+version: 1
+description: Validate customer-facing changes before release.
+artifacts:
+  - id: proposal
+    generates: proposal.md
+    description: Explain the current problem and affected capabilities.
+    template: proposal.md
+    requires: []
+  - id: specs
+    generates: 'specs/**/*.md'
+    description: Describe the behavior changes in native OpenSpec deltas.
+    template: spec.md
+    requires: [proposal]
+  - id: design
+    generates: design.md
+    description: Document design decisions and rollout strategy.
+    template: design.md
+    requires: [proposal]
+  - id: release-check
+    generates: release-check.md
+    description: Record evidence and define the rollout gate.
+    template: release-check.md
+    requires: [specs, design]
+  - id: tasks
+    generates: tasks.md
+    description: Outline verifiable implementation tasks.
+    template: tasks.md
+    requires: [specs, design, release-check]
+apply:
+  requires: [tasks]
+  tracks: tasks.md
+  instruction: Follow the tracked tasks and record release evidence.

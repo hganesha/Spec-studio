@@ -1,0 +1,1 @@
+fixtures/compatibility/crlf*.md -text whitespace=cr-at-eol
