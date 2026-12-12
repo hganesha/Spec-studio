@@ -13,13 +13,15 @@ npm run dev
 
 Open http://127.0.0.1:3000. The demo starts a disposable OpenOps Platform Git repository and prints the worktree path for external editing. The sample includes eight capabilities, a project-local workflow, and two active changes that modify the same published requirement.
 
-To open an existing checkout, click **Open Folder** in the Studio sidebar and browse to the project or enter its absolute path. You can also launch from the terminal:
+To open an existing checkout, click **Open Folder** in the Studio sidebar and browse to the project or enter its absolute path. The **Workspace** dropdown shows connected projects and remembers previously opened folders in your browser. You can also launch from the terminal:
 
 ```sh
 scripts/studio /absolute/path/to/repository
 ```
 
 Studio binds to loopback by default. Set `PORT` if 3000 is occupied. The worktree must contain an `openspec/` directory. Studio runs with the permissions of its local user.
+
+In **Git history**, select a commit to see its OpenSpec diff. Use **View document history** in the document toolbar to see commits affecting that file. Downloaded projects with archived changes show those entries in **Git history**.
 
 ## Checks
 

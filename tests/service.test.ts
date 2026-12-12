@@ -156,6 +156,7 @@ describe('Studio repository service', () => {
       app = await createServer(root);
       const headers = { host: 'studio.example', origin: 'https://studio.example' };
       expect((await app.inject({ url: '/api/workspace', headers })).statusCode).toBe(200);
+      expect((await app.inject({ url: '/api/workspaces', headers })).statusCode).toBe(403);
       expect((await app.inject({ url: '/api/workspace/folders', headers })).statusCode).toBe(403);
       expect((await app.inject({ method: 'POST', url: '/api/workspace/open', headers, payload: { folder: root } })).statusCode).toBe(403);
     } finally { vi.unstubAllEnvs(); }

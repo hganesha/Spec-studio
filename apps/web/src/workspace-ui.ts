@@ -1,4 +1,4 @@
-import type { FileMeta, FileSnapshot, WorkspaceData } from './contracts.ts'
+import type { FileMeta, FileSnapshot, WorkspaceChoice, WorkspaceData } from './contracts.ts'
 
 export class RequestError extends Error {
   constructor(message: string, readonly status: number, readonly current?: FileSnapshot) {
@@ -43,6 +43,20 @@ export function writeSetting(key: string, value: unknown) {
     // The in-memory draft remains available when browser persistence is unavailable.
     return false
   }
+}
+
+export function rememberedWorkspaces() {
+  return readSetting<WorkspaceChoice[]>('workspaces', [])
+}
+
+export function rememberWorkspaces(workspaces: WorkspaceChoice[]) {
+  const saved = new Map(rememberedWorkspaces().map(workspace => [workspace.folder, workspace]))
+  for (const workspace of workspaces) {
+    if (!workspace.demo) saved.set(workspace.folder, workspace)
+  }
+  const remembered = [...saved.values()]
+  writeSetting('workspaces', remembered)
+  return remembered
 }
 
 export function labelPath(value: string): string {

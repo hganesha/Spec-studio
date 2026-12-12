@@ -8,7 +8,7 @@ import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import { z, ZodError } from 'zod';
 import { ConflictError, Workspace, WorkspaceError, mergeSpecification, mergeText } from '../../packages/sync/index.ts';
-import { archiveChange, createChange, deltaOverlaps, history, nativeSchemas, readEvidence, search, traceability, validateNative, workPacket } from '../../packages/integrations/index.ts';
+import { archiveChange, createChange, deltaOverlaps, history, historyDiff, nativeSchemas, readEvidence, search, traceability, validateNative, workPacket } from '../../packages/integrations/index.ts';
 import { makeDemo } from './demo.ts';
 import { archiveRevisionsMatch } from '../../packages/spec/archive-plan.ts';
 
@@ -57,6 +57,10 @@ async function openWorkspace(directory: string, id: string, demo: boolean) {
   return { id, directory, workspace, activity, clients, demo };
 }
 
+function describeWorkspace({ directory, demo }: { directory: string; demo: boolean }) {
+  return { folder: directory, name: basename(directory), demo };
+}
+
 function canUseOrigin(origin: string | undefined, host: string | undefined, site: string | undefined): boolean {
   if (site === 'cross-site') return false;
   if (!origin) return true;
@@ -83,7 +87,7 @@ export async function createServer(root: string, options: { demo?: boolean; logg
   function repository(request: FastifyRequest) {
     const id = (request.query as { workspace?: string } | undefined)?.workspace ?? '';
     const found = opened.get(id);
-    if (!found) throw new WorkspaceError('This workspace is no longer open. Use Open Folder to reopen it.', 404);
+    if (!found) throw new WorkspaceError('This workspace is no longer open. Select it from Workspace or use Open Folder.', 404);
     return found;
   }
 
@@ -121,6 +125,10 @@ export async function createServer(root: string, options: { demo?: boolean; logg
       .map(entry => ({ name: entry.name, path: join(directory, entry.name) }));
     return { directory, parent: parent === directory ? null : parent, folders };
   });
+  app.get('/api/workspaces', async request => {
+    requireLocalComputer(request);
+    return { workspaces: [...opened.values()].map(describeWorkspace) };
+  });
   app.post('/api/workspace/open', async request => {
     requireLocalComputer(request);
     const { folder } = z.object({ folder: folderPath }).parse(request.body);
@@ -136,7 +144,8 @@ export async function createServer(root: string, options: { demo?: boolean; logg
       });
       byDirectory.set(directory, pending);
     }
-    return { id: (await pending).id };
+    const workspace = await pending;
+    return { id: workspace.id, ...describeWorkspace(workspace) };
   });
   app.get('/api/workspace', async request => {
     const { directory, workspace, demo, activity } = repository(request);
@@ -171,7 +180,14 @@ export async function createServer(root: string, options: { demo?: boolean; logg
     return merge.path ? mergeSpecification(merge.path, merge.base, merge.ours, merge.theirs)
       : mergeText(merge.base, merge.ours, merge.theirs);
   });
-  app.get('/api/history', request => history(repository(request).directory));
+  app.get('/api/history', request => {
+    const query = z.object({ path: path.optional(), page: z.coerce.number().int().min(0).max(100_000).default(0) }).parse(request.query);
+    return history(repository(request).directory, query);
+  });
+  app.get('/api/history/diff', request => {
+    const { commit, path: file } = z.object({ commit: z.string(), path: path.optional() }).parse(request.query);
+    return historyDiff(repository(request).directory, commit, file);
+  });
   app.get('/api/traceability', request => ({ links: traceability(repository(request).workspace.list()) }));
   app.get('/api/evidence', async (request) => {
     const { directory } = repository(request);

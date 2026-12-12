@@ -6,6 +6,8 @@ import { createRequire } from 'node:module';
 import { promisify } from 'node:util';
 import { parse } from 'yaml';
 import { parseSpec } from '../spec/index.ts';
+import { managedPath } from '../sync/files.ts';
+import { WorkspaceError } from '../sync/types.ts';
 
 const exec = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -92,23 +94,43 @@ export async function nativeSchemas(root: string): Promise<NativeResult> {
   return runNative(root, ['schemas', '--json']);
 }
 
-export async function history(root: string) {
+function historyPath(path?: string): string {
+  if (path === undefined) return 'openspec';
+  if (!managedPath(path)) throw new WorkspaceError('Expected a Markdown or YAML path under openspec/.', 400);
+  return path;
+}
+
+export async function history(root: string, { path, page = 0 }: { path?: string; page?: number } = {}) {
+  const scope = historyPath(path);
+  const pageSize = 70;
   let commits: { hash: string; shortHash: string; author: string; date: string; subject: string }[] = [];
   const isGit = await exec('git', ['rev-parse', '--verify', 'HEAD'], { cwd: root }).then(() => true, () => false);
   if (isGit) {
-    const { stdout } = await exec('git', ['log', '-n', '70', '--format=%H%x00%h%x00%an%x00%aI%x00%s', '--', 'openspec'], { cwd: root });
+    const { stdout } = await exec('git', ['--literal-pathspecs', 'log', '-n', String(pageSize + 1), '--skip=' + page * pageSize,
+      '--format=%H%x00%h%x00%an%x00%aI%x00%s', '--', scope], { cwd: root });
     commits = stdout.trimEnd().split('\n').filter(Boolean).map(line => {
       const [hash, shortHash, author, date, subject] = line.split('\0');
       return { hash, shortHash, author, date, subject };
     });
   }
+  const hasMore = commits.length > pageSize;
+  commits = commits.slice(0, pageSize);
+  if (path) return { commits, hasMore, archived: [] };
   const archivePath = 'openspec/changes/archive';
   const archived = (await readdir(join(root, archivePath), { withFileTypes: true })
     .catch(error => { if (error.code === 'ENOENT') return []; throw error; }))
     .filter(entry => entry.isDirectory())
     .sort((left, right) => right.name.localeCompare(left.name))
     .map(entry => ({ id: entry.name, path: `${archivePath}/${entry.name}` }));
-  return { commits, archived };
+  return { commits, hasMore, archived };
+}
+
+export async function historyDiff(root: string, commit: string, path?: string) {
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(commit)) throw new WorkspaceError('Expected a full Git commit ID.', 400);
+  const scope = historyPath(path);
+  const { stdout } = await exec('git', ['--literal-pathspecs', 'show', '--format=', '--patch', '--root', '--diff-merges=first-parent',
+    '--relative', '--no-color', '--no-ext-diff', '--no-textconv', `${commit}^{commit}`, '--', scope], { cwd: root, timeout: 10_000, maxBuffer: 4 * 1024 * 1024 });
+  return { diff: stdout };
 }
 
 interface SourceFile { path: string; source: string }
