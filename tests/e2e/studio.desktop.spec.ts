@@ -1,5 +1,8 @@
 import { expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { makeDemo } from '../../apps/server/demo.ts';
 import { schemaPath, sessionPath, taskPath, test } from './fixture.ts';
 
 const initialBody = 'The system SHALL issue a secure session after a user successfully authenticates. Each session MUST be scoped to the user and their active organization.';
@@ -22,6 +25,70 @@ async function save(page: Page) {
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   expect((await response).ok()).toBe(true);
 }
+
+test('opens a different folder, scopes live edits, and restores the original draft', async ({ page, studio }) => {
+  const copy = await makeDemo();
+  const second = join(dirname(copy), 'second-project');
+  try {
+    await rename(copy, second);
+    await openSession(page, studio.url);
+    const original = await studio.read(sessionPath);
+    const draft = original.replace(initialBody, revisedBody);
+    await (await openSource(page)).fill(draft);
+    const otherTab = await page.context().newPage();
+    await openSession(otherTab, studio.url);
+
+    await page.getByRole('button', { name: 'Open Folder', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Open Folder' });
+    await dialog.getByRole('textbox', { name: 'Folder path' }).fill(dirname(copy));
+    await dialog.getByRole('button', { name: 'Open', exact: true }).click();
+    await expect(dialog.getByRole('alert')).toContainText('contains an openspec/ directory');
+
+    await dialog.getByRole('button', { name: 'Go', exact: true }).click();
+    await dialog.getByRole('button', { name: 'second-project', exact: true }).click();
+    await dialog.getByRole('button', { name: 'openspec', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Open', exact: true }).click();
+    await expect(page.getByTitle('Workspace overview')).toContainText('second-project');
+    await expect(otherTab.getByTitle('Workspace overview')).toContainText('openops-platform');
+    await expect(page.getByText('Live sync', { exact: true })).toBeVisible();
+
+    const secondSource = await openSource(page);
+    await expect(secondSource).toHaveValue(original);
+    const external = original.replace('30 minutes of inactivity', '45 minutes of inactivity');
+    await writeFile(join(second, sessionPath), external);
+    await expect(secondSource).toHaveValue(external);
+    const editedSecond = external.replace(initialBody, revisedBody);
+    await secondSource.fill(editedSecond);
+    await save(page);
+    expect(await readFile(join(second, sessionPath), 'utf8')).toBe(editedSecond);
+    expect(await studio.read(sessionPath)).toBe(original);
+
+    await page.goto(studio.url);
+    await expect(await openSource(page)).toHaveValue(draft);
+    await otherTab.close();
+  } finally { await rm(dirname(copy), { recursive: true, force: true }); }
+});
+
+test('shows project validation and explains missing Git history for a downloaded workspace', async ({ page, studio }) => {
+  const copy = await makeDemo();
+  try {
+    await rm(join(copy, '.git'), { recursive: true });
+    const change = join(copy, 'openspec/changes/missing-delta');
+    await mkdir(change);
+    await writeFile(join(change, 'proposal.md'), '# Change proposal\n\nThis proposal has no specification delta.\n');
+    const response = await page.request.post(studio.url + '/api/workspace/open', { data: { folder: copy } });
+    expect(response.ok()).toBe(true);
+    const { id } = await response.json();
+    await page.goto(studio.url + '/?workspace=' + encodeURIComponent(id));
+    await page.getByRole('button', { name: 'Overview', exact: true }).click();
+    await expect(page.getByText('All indexed documents pass Studio checks.')).toBeVisible();
+    await page.getByRole('button', { name: 'Run OpenSpec validation' }).click();
+    await expect(page.getByText(/1 failed/)).toBeVisible();
+    await expect(page.getByText(/Change must have at least one delta/)).toBeVisible();
+    await page.getByRole('button', { name: 'Git history', exact: true }).click();
+    await expect(page.getByText('Git history is unavailable', { exact: true })).toBeVisible();
+  } finally { await rm(dirname(copy), { recursive: true, force: true }); }
+});
 
 test('structured edit and source round trip preserve every unrelated byte', async ({ studio, page }) => {
   await openSession(page, studio.url);

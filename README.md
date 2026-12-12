@@ -13,7 +13,7 @@ npm run dev
 
 Open http://127.0.0.1:3000. The demo starts a disposable OpenOps Platform Git repository and prints the worktree path for external editing. The sample includes eight capabilities, a project-local workflow, and two active changes that modify the same published requirement.
 
-To open an existing checkout:
+To open an existing checkout, click **Open Folder** in the Studio sidebar and browse to the project or enter its absolute path. You can also launch from the terminal:
 
 ```sh
 scripts/studio /absolute/path/to/repository

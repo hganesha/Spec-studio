@@ -7,6 +7,7 @@ import {
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { applyDelta, editSpec, parseSpec, semanticDiff } from '../../../packages/spec/browser.ts'
 import type { EditorProps } from './contracts.ts'
+import { request } from './workspace-ui.ts'
 import './editor.css'
 
 type Document = ReturnType<typeof parseSpec>
@@ -30,7 +31,6 @@ type Node = {
 
 const operationLabels = { BASE: 'Current', ADDED: 'Added', MODIFIED: 'Modified', REMOVED: 'Removed' }
 const operationVerbs = { BASE: 'Add requirement', ADDED: 'Add requirement', MODIFIED: 'Modify requirement', REMOVED: 'Remove requirement' }
-const requestOptions = { headers: { accept: 'application/json' } }
 
 function textareaText(source: string): string {
   return source.replace(/\r\n?/g, '\n')
@@ -376,10 +376,8 @@ function useBaseline(basePath: string | undefined, revision: string | undefined)
   useEffect(() => {
     if (!basePath || !key) return
     const controller = new AbortController()
-    fetch(`/api/file?path=${encodeURIComponent(basePath)}`, { ...requestOptions, signal: controller.signal })
-      .then(async (response) => {
-        const body = await response.json() as EditorProps['file'] & { message?: string }
-        if (!response.ok) throw new Error(body.message ?? 'Could not read the current specification.')
+    request<EditorProps['file']>(`/api/file?path=${encodeURIComponent(basePath)}`, undefined, controller.signal)
+      .then(body => {
         const fallback = typeof body.lastValid === 'string' ? body.lastValid : body.lastValid?.source
         const source = body.valid === false ? fallback : body.source
         if (source === undefined) throw new Error('The current specification has no valid revision to preview.')

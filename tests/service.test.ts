@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createServer } from '../apps/server/server.ts';
@@ -143,8 +143,21 @@ describe('Studio repository service', () => {
     app = await createServer(root);
     const headers = { origin: 'https://another.example', 'sec-fetch-site': 'cross-site' };
     expect((await app.inject({ url: '/api/workspace', headers })).statusCode).toBe(403);
+    expect((await app.inject({ url: '/api/workspace/folders', headers })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url: '/api/workspace/open', headers, payload: { folder: root } })).statusCode).toBe(403);
     expect((await app.inject({ url: '/api/workspace', headers: { host: 'untrusted.example' } })).statusCode).toBe(403);
     const unsafe = await app.inject({ url: '/api/file?path=' + encodeURIComponent('openspec/../../.git/config') });
     expect(unsafe.statusCode).toBeGreaterThanOrEqual(400);
+  });
+
+  it('reserves folder browsing and opening for the loopback origin', async () => {
+    vi.stubEnv('STUDIO_ALLOWED_HOSTS', 'studio.example');
+    try {
+      app = await createServer(root);
+      const headers = { host: 'studio.example', origin: 'https://studio.example' };
+      expect((await app.inject({ url: '/api/workspace', headers })).statusCode).toBe(200);
+      expect((await app.inject({ url: '/api/workspace/folders', headers })).statusCode).toBe(403);
+      expect((await app.inject({ method: 'POST', url: '/api/workspace/open', headers, payload: { folder: root } })).statusCode).toBe(403);
+    } finally { vi.unstubAllEnvs(); }
   });
 });
