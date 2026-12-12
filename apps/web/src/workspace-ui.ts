@@ -6,8 +6,19 @@ export class RequestError extends Error {
   }
 }
 
+export function workspaceId() {
+  return new URLSearchParams(window.location.search).get('workspace') ?? ''
+}
+
+export function workspaceUrl(path: string, id = workspaceId()) {
+  if (!id) return path
+  const url = new URL(path, window.location.origin)
+  url.searchParams.set('workspace', id)
+  return url.pathname + url.search
+}
+
 export async function request<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(path, body === undefined
+  const response = await fetch(workspaceUrl(path), body === undefined
     ? { signal }
     : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal })
   const data = await response.json().catch(() => ({}))
@@ -27,8 +38,10 @@ export function readSetting<T>(key: string, fallback: T): T {
 export function writeSetting(key: string, value: unknown) {
   try {
     localStorage.setItem('openspec-studio:' + key, JSON.stringify(value))
+    return true
   } catch {
     // The in-memory draft remains available when browser persistence is unavailable.
+    return false
   }
 }
 
@@ -90,6 +103,19 @@ export interface Draft {
 }
 
 export type Drafts = Record<string, Draft>
+
+export function persistDrafts(previous: Drafts, current: Drafts) {
+  const changed = new Set([...Object.keys(previous), ...Object.keys(current)].filter(id => previous[id] !== current[id]))
+  if (!changed.size) return true
+  const stored = readSetting<Drafts>('drafts', {})
+  for (const id of changed) {
+    const draft = current[id]
+    if (draft && draft.steps[draft.cursor] !== draft.base.source) stored[id] = draft
+    else delete stored[id]
+  }
+  return writeSetting('drafts', stored)
+}
+
 export function draftId(workspace: WorkspaceData, path: string) {
   return JSON.stringify([workspaceKey(workspace), path])
 }

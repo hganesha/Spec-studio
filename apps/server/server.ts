@@ -1,22 +1,61 @@
-import { access, realpath } from 'node:fs/promises';
-import { basename, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { access, lstat, readdir, realpath } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import Fastify from 'fastify';
+import Fastify, { type FastifyRequest } from 'fastify';
 import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import { z, ZodError } from 'zod';
-import { ConflictError, Workspace, mergeSpecification, mergeText } from '../../packages/sync/index.ts';
-import type { Activity } from '../../packages/sync/index.ts';
+import { ConflictError, Workspace, WorkspaceError, mergeSpecification, mergeText } from '../../packages/sync/index.ts';
 import { archiveChange, createChange, deltaOverlaps, history, nativeSchemas, readEvidence, search, traceability, validateNative, workPacket } from '../../packages/integrations/index.ts';
 import { makeDemo } from './demo.ts';
 import { archiveRevisionsMatch } from '../../packages/spec/archive-plan.ts';
 
 const source = z.string().max(2_000_000);
 const path = z.string().min(1).max(1024);
+const folderPath = z.string().min(1).max(4096);
 const branch = z.string().min(1).max(1024);
 const hash = z.string().regex(/^[a-f0-9]{64}$/u);
 const fileEdit = z.object({ path, source, revision: hash.nullable() });
 const dist = fileURLToPath(new URL('../../dist/', import.meta.url));
+
+type Client = { readyState: number; send(value: string): void; close(): void };
+
+async function localDirectory(folder: string): Promise<string> {
+  if (!isAbsolute(folder)) throw new WorkspaceError('Enter an absolute folder path.', 400);
+  const selected = await realpath(folder).catch(() => undefined);
+  if (!selected || !(await lstat(selected).catch(() => undefined))?.isDirectory()) {
+    throw new WorkspaceError('Studio could not find or read that folder.', 400);
+  }
+  return selected;
+}
+
+async function repositoryDirectory(folder: string): Promise<string> {
+  const selected = await localDirectory(folder);
+  if ((await lstat(join(selected, 'openspec')).catch(() => undefined))?.isDirectory()) return selected;
+  if (basename(selected) === 'openspec') return dirname(selected);
+  throw new WorkspaceError('Choose a project folder that contains an openspec/ directory.', 400);
+}
+
+function requireLocalComputer(request: FastifyRequest) {
+  if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.ip) || !allowedHost(request.headers.host, false)) {
+    throw new WorkspaceError('Open folders from Studio on the computer running it.', 403);
+  }
+}
+
+async function openWorkspace(directory: string, id: string, demo: boolean) {
+  const workspace = await Workspace.open(directory);
+  const activity = workspace.recentActivity();
+  const clients = new Set<Client>();
+  workspace.on('activity', event => {
+    activity.unshift(event);
+    if (activity.length > 100) activity.pop();
+    const payload = JSON.stringify(event);
+    for (const socket of clients) if (socket.readyState === 1) socket.send(payload);
+  });
+  return { id, directory, workspace, activity, clients, demo };
+}
 
 function canUseOrigin(origin: string | undefined, host: string | undefined, site: string | undefined): boolean {
   if (site === 'cross-site') return false;
@@ -24,31 +63,29 @@ function canUseOrigin(origin: string | undefined, host: string | undefined, site
   try { return new URL(origin).host === host; } catch { return false; }
 }
 
-function allowedHost(host: string | undefined): boolean {
+function allowedHost(host: string | undefined, allowConfigured = true): boolean {
   if (!host || /[\/\\@\s]/u.test(host)) return false;
   try {
     const { hostname } = new URL(`http://${host}`);
-    const allowed = (process.env.STUDIO_ALLOWED_HOSTS ?? '').split(',').map(value => value.trim().toLowerCase());
-    return ['localhost', '127.0.0.1', '[::1]', ...allowed].includes(hostname);
+    if (['localhost', '127.0.0.1', '[::1]'].includes(hostname)) return true;
+    return allowConfigured && (process.env.STUDIO_ALLOWED_HOSTS ?? '').split(',').some(value => value.trim().toLowerCase() === hostname);
   } catch { return false; }
 }
 
 export async function createServer(root: string, options: { demo?: boolean; logger?: boolean } = {}) {
-  const directory = await realpath(root);
-  await access(resolve(directory, 'openspec'));
-  const workspace = await Workspace.open(directory);
+  const directory = await repositoryDirectory(resolve(root));
+  const initial = await openWorkspace(directory, '', options.demo === true);
+  const opened = new Map([['', initial]]);
+  const byDirectory = new Map([[directory, Promise.resolve(initial)]]);
   const app = Fastify({ logger: options.logger ?? false, bodyLimit: 8 * 1024 * 1024 });
   await app.register(websocket, { options: { maxPayload: 1024 } });
-  const activity: Activity[] = workspace.recentActivity();
-  const clients = new Set<{ readyState: number; send(value: string): void; close(): void }>();
 
-  const publish = (event: Activity) => {
-    activity.unshift(event);
-    if (activity.length > 100) activity.pop();
-    const payload = JSON.stringify(event);
-    for (const socket of clients) if (socket.readyState === 1) socket.send(payload);
-  };
-  workspace.on('activity', publish);
+  function repository(request: FastifyRequest) {
+    const id = (request.query as { workspace?: string } | undefined)?.workspace ?? '';
+    const found = opened.get(id);
+    if (!found) throw new WorkspaceError('This workspace is no longer open. Use Open Folder to reopen it.', 404);
+    return found;
+  }
 
   app.addHook('onRequest', async (request, reply) => {
     const host = request.headers.host;
@@ -71,27 +108,61 @@ export async function createServer(root: string, options: { demo?: boolean; logg
       : failure.message, current: failure.current, context: failure.context });
   });
 
-  app.get('/api/workspace', async () => {
+  app.get('/api/workspace/folders', async request => {
+    requireLocalComputer(request);
+    const { folder } = z.object({ folder: folderPath.optional() }).parse(request.query);
+    const directory = await localDirectory(folder ?? homedir());
+    const entries = await readdir(directory, { withFileTypes: true }).catch(() => {
+      throw new WorkspaceError('Studio could not list the folders here.', 400);
+    });
+    const parent = dirname(directory);
+    const folders = entries.filter(entry => entry.isDirectory() && !entry.name.startsWith('.'))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map(entry => ({ name: entry.name, path: join(directory, entry.name) }));
+    return { directory, parent: parent === directory ? null : parent, folders };
+  });
+  app.post('/api/workspace/open', async request => {
+    requireLocalComputer(request);
+    const { folder } = z.object({ folder: folderPath }).parse(request.body);
+    const directory = await repositoryDirectory(folder);
+    let pending = byDirectory.get(directory);
+    if (!pending) {
+      pending = openWorkspace(directory, randomUUID(), false).then(workspace => {
+        opened.set(workspace.id, workspace);
+        return workspace;
+      }).catch(error => {
+        byDirectory.delete(directory);
+        throw error;
+      });
+      byDirectory.set(directory, pending);
+    }
+    return { id: (await pending).id };
+  });
+  app.get('/api/workspace', async request => {
+    const { directory, workspace, demo, activity } = repository(request);
     const context = await workspace.context();
     const files = workspace.list();
     return {
-      name: basename(directory), ...context, demo: options.demo === true, cliVersion: '2.3.0',
+      name: basename(directory), ...context, demo, cliVersion: '2.3.0',
       files: files.map(({ source: _source, lastValid: _lastValid, ...file }) => file),
       overlaps: deltaOverlaps(files),
       activity,
     };
   });
   app.get('/api/file', async (request, reply) => {
+    const { workspace } = repository(request);
     const query = z.object({ path }).parse(request.query);
     const file = await workspace.read(query.path);
     return file ?? reply.code(404).send({ message: 'This file no longer exists in the worktree.' });
   });
   app.post('/api/save', async (request) => {
+    const { workspace } = repository(request);
     const edit = fileEdit.extend({ branch }).parse(request.body);
     const [saved] = await workspace.write([edit], edit.branch);
     return saved;
   });
   app.post('/api/transaction', async (request) => {
+    const { workspace } = repository(request);
     const transaction = z.object({ branch, edits: z.array(fileEdit).min(1).max(50) }).parse(request.body);
     return { files: await workspace.write(transaction.edits, transaction.branch) };
   });
@@ -100,26 +171,31 @@ export async function createServer(root: string, options: { demo?: boolean; logg
     return merge.path ? mergeSpecification(merge.path, merge.base, merge.ours, merge.theirs)
       : mergeText(merge.base, merge.ours, merge.theirs);
   });
-  app.get('/api/history', () => history(directory));
-  app.get('/api/traceability', () => ({ links: traceability(workspace.list()) }));
+  app.get('/api/history', request => history(repository(request).directory));
+  app.get('/api/traceability', request => ({ links: traceability(repository(request).workspace.list()) }));
   app.get('/api/evidence', async (request) => {
+    const { directory } = repository(request);
     const query = z.object({ path }).parse(request.query);
     return readEvidence(directory, query.path);
   });
   app.get('/api/search', async (request) => {
+    const { workspace } = repository(request);
     const { q } = z.object({ q: z.string().max(400) }).parse(request.query);
     return { results: search(workspace.list(), q) };
   });
-  app.get('/api/schemas', () => nativeSchemas(directory));
+  app.get('/api/schemas', request => nativeSchemas(repository(request).directory));
   app.post('/api/validate', async (request) => {
+    const { directory, workspace } = repository(request);
     const query = z.object({ path: path.optional(), strict: z.boolean().optional() }).parse(request.body ?? {});
     return workspace.runExclusive(() => validateNative(directory, query.path, query.strict));
   });
   app.post('/api/change', async (request) => {
+    const { directory, workspace } = repository(request);
     const change = z.object({ name: z.string().max(120), branch, schema: z.string().optional() }).parse(request.body);
     return workspace.runExclusive(() => createChange(directory, change.name, change.schema), change.branch);
   });
   app.post('/api/archive', async (request) => {
+    const { directory, workspace } = repository(request);
     const change = z.object({ change: z.string().max(120), branch, revisions: z.array(z.object({ path, revision: hash })).min(1).max(5000) }).parse(request.body);
     return workspace.runExclusive(async (context, locked) => {
       if (!archiveRevisionsMatch(change.change, await locked.list(), change.revisions)) {
@@ -129,6 +205,7 @@ export async function createServer(root: string, options: { demo?: boolean; logg
     }, change.branch);
   });
   app.post('/api/work-packet', async (request) => {
+    const { workspace } = repository(request);
     const { paths, branch: expected } = z.object({ branch, paths: z.array(path).min(1).max(50) }).parse(request.body);
     return workspace.runExclusive(async (context, locked) => {
       const files = await locked.list();
@@ -140,7 +217,8 @@ export async function createServer(root: string, options: { demo?: boolean; logg
       }));
     }, expected);
   });
-  app.get('/api/events', { websocket: true }, (socket) => {
+  app.get('/api/events', { websocket: true, preValidation: async request => { repository(request); } }, (socket, request) => {
+    const { clients } = repository(request);
     clients.add(socket);
     socket.on('close', () => clients.delete(socket));
     socket.on('error', () => clients.delete(socket));
@@ -149,9 +227,11 @@ export async function createServer(root: string, options: { demo?: boolean; logg
   const built = await access(resolve(dist, 'index.html')).then(() => true, () => false);
   if (built) await app.register(fastifyStatic, { root: dist, index: ['index.html'] });
   app.addHook('preClose', async () => {
-    for (const socket of clients) socket.close();
+    for (const { clients } of opened.values()) for (const socket of clients) socket.close();
   });
-  app.addHook('onClose', () => workspace.close());
+  app.addHook('onClose', async () => {
+    await Promise.all([...opened.values()].map(({ workspace }) => workspace.close()));
+  });
   return app;
 }
 

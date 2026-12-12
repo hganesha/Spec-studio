@@ -1,7 +1,7 @@
 import { Activity as ActivityIcon, Archive, ArrowDownRight, ArrowRight, BookOpen, Box, Check, CheckCheck, ChevronRight, CircleAlert, CircleCheck, FileText, GitCommitHorizontal, GitPullRequest, Link2, Plus, SearchX, Workflow } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import './trace-evidence.css'
-import type { Activity, FileMeta, HistoryData, TraceLink, WorkspaceData } from './contracts.ts'
+import type { Activity, FileMeta, HistoryData, NativeResult, TraceLink, WorkspaceData } from './contracts.ts'
 import { capabilityOf, changesIn, fileName, labelPath, request, shortDate, titleOf } from './workspace-ui.ts'
 
 export type OpenFile = (path: string) => void
@@ -25,6 +25,46 @@ export function ActivityList({ items, onOpen, compact = false }: { items: Activi
   </li>)}</ul>
 }
 
+interface ValidationResult extends NativeResult {
+  data?: {
+    summary?: { totals: { items: number; passed: number; failed: number } }
+    items?: { id: string; type: string; valid: boolean; issues: { level: string; message: string }[] }[]
+  }
+}
+
+function ProjectValidation() {
+  const [running, setRunning] = useState(false)
+  const [result, setResult] = useState<ValidationResult>()
+
+  async function run() {
+    setRunning(true)
+    setResult(undefined)
+    try {
+      setResult(await request<ValidationResult>('/api/validate', { strict: true }))
+    } catch (reason) {
+      setResult({ ok: false, output: (reason as Error).message })
+    } finally { setRunning(false) }
+  }
+
+  const totals = result?.data?.summary?.totals
+  const failed = result?.data?.items?.filter(item => !item.valid) ?? []
+  return <section className="view-section">
+    <h2>OpenSpec project validation</h2>
+    <p className="muted">Run the OpenSpec CLI against live specs and active changes.</p>
+    <button className="button" onClick={() => void run()} disabled={running}>{running ? 'Validating…' : 'Run OpenSpec validation'}</button>
+    {result && <div className="project-validation-result">
+      <div className={'inline-notice ' + (result.ok ? 'success' : 'warning')} role="status">
+        {totals ? `${totals.passed} of ${totals.items} passed · ${totals.failed} failed` : result.ok ? 'OpenSpec validation passed' : 'OpenSpec validation failed'}
+      </div>
+      {failed.map(item => <details key={item.type + ':' + item.id} className="archive-item" open>
+        <summary><CircleAlert size={16} />{item.id}</summary>
+        <ul>{item.issues.map((issue, index) => <li key={index}>{issue.message}</li>)}</ul>
+      </details>)}
+      {!totals && result.output && <pre className="dialog-error">{result.output}</pre>}
+    </div>}
+  </section>
+}
+
 export function Overview({ workspace, onOpen, onChanges }: { workspace: WorkspaceData; onOpen: OpenFile; onChanges: () => void }) {
   const capabilities = workspace.files.filter(file => capabilityOf(file.path))
   const changes = [...changesIn(workspace.files)]
@@ -34,12 +74,13 @@ export function Overview({ workspace, onOpen, onChanges }: { workspace: Workspac
     <div className="overview-stats">
       <div><BookOpen size={17} /><strong>{capabilities.length}</strong><span>Capabilities</span></div>
       <button onClick={onChanges}><GitPullRequest size={17} /><strong>{changes.length}</strong><span>Active changes</span></button>
-      <div><CircleCheck size={17} /><strong>{workspace.files.length - invalid.length}/{workspace.files.length}</strong><span>Valid documents</span></div>
+      <div><CircleCheck size={17} /><strong>{workspace.files.length - invalid.length}/{workspace.files.length}</strong><span>Pass Studio checks</span></div>
     </div>
-    <section className="view-section"><h2>Specification health</h2>
+    <section className="view-section"><h2>Studio document checks</h2>
       {invalid.length ? <div className="row-list">{invalid.map(file => <button key={file.path} className="data-row" onClick={() => onOpen(file.path)}><CircleAlert className="level-warning" size={17} /><div><strong>{titleOf(file.path)}</strong><small>{file.path}</small></div><ChevronRight size={15} /></button>)}</div>
         : <div className="inline-notice success"><CheckCheck size={18} /><span>All indexed documents pass Studio checks.</span></div>}
     </section>
+    <ProjectValidation key={workspace.branch} />
     <section className="view-section"><h2>Active changes</h2>{changes.length ?
       <div className="row-list">{changes.map(([id, artifacts]) => <button key={id} className="data-row" onClick={() => onOpen(artifacts.find(file => file.path.endsWith('/proposal.md'))?.path ?? artifacts[0].path)}><GitPullRequest size={17} /><div><strong>{labelPath(id)}</strong><small>{id}</small></div><span>{artifacts.length} files</span><ChevronRight size={15} /></button>)}</div>
       : <Empty title="No active changes" />}</section>
@@ -69,7 +110,7 @@ export function WorkflowList({ files, onOpen }: { files: FileMeta[]; onOpen: Ope
   </div>
 }
 
-export function HistoryView({ files, onOpen, refreshKey }: { files: FileMeta[]; onOpen: OpenFile; refreshKey: string }) {
+export function HistoryView({ files, onOpen, refreshKey, unversioned }: { files: FileMeta[]; onOpen: OpenFile; refreshKey: string; unversioned: boolean }) {
   const [history, setHistory] = useState<HistoryData>()
   const [error, setError] = useState('')
   useEffect(() => {
@@ -81,8 +122,8 @@ export function HistoryView({ files, onOpen, refreshKey }: { files: FileMeta[]; 
     {error && <div role="alert" className="inline-notice warning"><CircleAlert size={17} />{error}</div>}
     {!history && !error && <p className="muted">Reading Git history…</p>}
     {history && <>
-      <section className="view-section"><h2>Commits</h2>{history.commits.length ? <div className="row-list">{history.commits.map(commit => <div key={commit.hash} className="data-row"><GitCommitHorizontal size={17} /><div><strong>{commit.subject}</strong><small>{commit.author} · {shortDate(commit.date)}</small></div><code title={commit.hash}>{commit.shortHash}</code></div>)}</div> : <Empty title="No commits yet" />}</section>
-      <section className="view-section"><h2>Archived changes</h2>{history.archived.length ? history.archived.map(change => {
+      <section className="view-section"><h2>Commits</h2>{history.commits.length ? <div className="row-list">{history.commits.map(commit => <div key={commit.hash} className="data-row"><GitCommitHorizontal size={17} /><div><strong>{commit.subject}</strong><small>{commit.author} · {shortDate(commit.date)}</small></div><code title={commit.hash}>{commit.shortHash}</code></div>)}</div> : unversioned ? <Empty title="Git history is unavailable" detail="This folder has no Git history. A Git checkout contains the commit history." /> : <Empty title="No commits yet" />}</section>
+      <section className="view-section"><h2>Archived changes ({history.archived.length})</h2>{history.archived.length ? history.archived.map(change => {
         const artifacts = files.filter(file => file.path.startsWith(change.path.replace(/\/$/, '') + '/'))
         return <details className="archive-item" key={change.id}><summary><Archive size={17} />{labelPath(change.id)} <small>{change.id}</small></summary><div className="row-list">{artifacts.map(file => <button key={file.path} className="data-row" onClick={() => onOpen(file.path)}><FileText size={16} /><div><strong>{titleOf(file.path)}</strong><small>{file.path}</small></div><ArrowDownRight size={15} /></button>)}</div></details>
       }) : <Empty title="No archived changes" />}</section>

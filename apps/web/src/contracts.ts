@@ -3,6 +3,7 @@ export interface Diagnostic {
   code?: string
   message: string
   line?: number
+  path?: string
 }
 
 export interface FileMeta {

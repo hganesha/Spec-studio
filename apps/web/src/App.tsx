@@ -1,10 +1,10 @@
-import { Activity, Archive, ArrowUpRight, BookOpen, Braces, Check, ChevronDown, ChevronRight, ChevronsUpDown, CircleAlert, CircleCheck, CircleDot, Command, Copy, FileCode2, FileText, Folder, FolderOpen, GitBranch, GitCommitHorizontal, GitPullRequest, History, LayoutGrid, Link2, ListTree, Moon, Network, PanelLeft, PanelRight, Plus, Redo2, Search, Sun, Undo2, Workflow, X } from 'lucide-react'
+import { Activity, Archive, ArrowUp, ArrowUpRight, BookOpen, Braces, Check, ChevronDown, ChevronRight, ChevronsUpDown, CircleAlert, CircleCheck, CircleDot, Command, Copy, FileCode2, FileText, Folder, FolderOpen, GitBranch, GitCommitHorizontal, GitPullRequest, History, LayoutGrid, Link2, ListTree, Moon, Network, PanelLeft, PanelRight, Plus, Redo2, Search, Sun, Undo2, Workflow, X } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import type { EditorMode, FileMeta, FileSnapshot, NativeResult, SearchResult, WorkspaceData } from './contracts.ts'
 import Editor from './Editor.tsx'
 import { ActivityList, ChangeList, Empty, HistoryView, Overview, TraceabilityView, ViewHeading, WorkflowList } from './WorkspaceViews.tsx'
-import { capabilityOf, changeOf, changesIn, draftId, fileName, labelPath, readSetting, request, RequestError, titleOf, workspaceKey, writeSetting } from './workspace-ui.ts'
+import { capabilityOf, changeOf, changesIn, draftId, fileName, labelPath, persistDrafts, readSetting, request, RequestError, titleOf, workspaceId, workspaceKey, workspaceUrl, writeSetting } from './workspace-ui.ts'
 import type { Drafts } from './workspace-ui.ts'
 import { archiveRevisions } from '../../../packages/spec/archive-plan.ts'
 import type { ArchiveRevision } from '../../../packages/spec/archive-plan.ts'
@@ -112,7 +112,70 @@ function Modal({ title, children, onClose, className = '' }: { title: string; ch
   </dialog>
 }
 
-function StudioPalette({ mode, files, onOpen, onNavigate, onClose, onTheme, onCreate }: { mode: Palette; files: FileMeta[]; onOpen: (path: string) => void; onNavigate: (view: View) => void; onClose: () => void; onTheme: () => void; onCreate: () => void }) {
+type FolderListing = { directory: string; parent: string | null; folders: { name: string; path: string }[] }
+
+function FolderDialog({ onOpen, onClose }: { onOpen: (folder: string) => Promise<void>; onClose: () => void }) {
+  const [folder, setFolder] = useState('')
+  const [listing, setListing] = useState<FolderListing | null>(null)
+  const [pending, setPending] = useState<'browsing' | 'opening' | null>('browsing')
+  const [error, setError] = useState('')
+  const parent = listing?.parent
+  const close = () => { if (pending !== 'opening') onClose() }
+
+  const browse = useCallback(async (next?: string, signal?: AbortSignal) => {
+    setError('')
+    setPending('browsing')
+    try {
+      const query = next ? '?folder=' + encodeURIComponent(next) : ''
+      const data = await request<FolderListing>('/api/workspace/folders' + query, undefined, signal)
+      if (signal?.aborted) return
+      setListing(data)
+      setFolder(data.directory)
+    } catch (reason) {
+      if (!signal?.aborted) setError((reason as Error).message)
+    } finally { if (!signal?.aborted) setPending(null) }
+  }, [])
+  useEffect(() => {
+    const abort = new AbortController()
+    void browse(undefined, abort.signal)
+    return () => abort.abort()
+  }, [browse])
+
+  async function open() {
+    if (pending) return
+    setError('')
+    setPending('opening')
+    try {
+      await onOpen(folder)
+    } catch (reason) {
+      setError((reason as Error).message)
+    } finally { setPending(null) }
+  }
+
+  return <Modal title="Open Folder" onClose={close}>
+    <form className="form-dialog" onSubmit={event => { event.preventDefault(); void open() }}>
+      <div className="dialog-heading"><h2>Open Folder</h2><IconButton label="Close dialog" onClick={close} type="button" disabled={pending === 'opening'}><X size={17} /></IconButton></div>
+      <p>Choose a project folder that contains <code>openspec/</code>.</p>
+      <div className="folder-path-row">
+        <label>Folder path<input value={folder} onChange={event => { setFolder(event.target.value); setError('') }} placeholder="/path/to/project" spellCheck={false} autoCapitalize="none" autoComplete="off" disabled={!!pending} /></label>
+        <button className="button" type="button" onClick={() => void browse(folder)} disabled={!!pending || !folder.trim() || folder === listing?.directory}>Go</button>
+      </div>
+      <div className="folder-browser" aria-busy={pending === 'browsing'}>
+        {parent && <button type="button" disabled={!!pending} onClick={() => void browse(parent)}><ArrowUp size={15} /> Parent folder</button>}
+        {listing?.folders.map(entry => <button type="button" key={entry.path} disabled={!!pending} onClick={() => void browse(entry.path)}><Folder size={15} /><span>{entry.name}</span><ChevronRight size={14} /></button>)}
+        {pending === 'browsing' && <p role="status">Loading folders…</p>}
+        {listing && !listing.folders.length && !pending && <p>No subfolders</p>}
+      </div>
+      {error && <div className="dialog-error" role="alert">{error}</div>}
+      <div className="dialog-actions">
+        <button className="button" type="button" onClick={close} disabled={pending === 'opening'}>Cancel</button>
+        <button className="button primary" type="submit" disabled={!!pending || !folder.trim()}>{pending === 'opening' ? 'Opening…' : 'Open'}</button>
+      </div>
+    </form>
+  </Modal>
+}
+
+function StudioPalette({ mode, files, onOpen, onNavigate, onClose, onTheme, onCreate, onFolder }: { mode: Palette; files: FileMeta[]; onOpen: (path: string) => void; onNavigate: (view: View) => void; onClose: () => void; onTheme: () => void; onCreate: () => void; onFolder: () => void }) {
   const [query, setQuery] = useState('')
   const [matches, setMatches] = useState<SearchResult[]>([])
   const [active, setActive] = useState(0)
@@ -127,6 +190,7 @@ function StudioPalette({ mode, files, onOpen, onNavigate, onClose, onTheme, onCr
 
   const commands = [
     ...navigation.map(item => ({ id: item.view, label: item.label, icon: item.icon, run: () => onNavigate(item.view) })),
+    { id: 'folder', label: 'Open Folder', icon: FolderOpen, run: onFolder },
     { id: 'theme', label: 'Toggle appearance', icon: Moon, run: onTheme },
     { id: 'create', label: 'Create change', icon: Plus, run: onCreate },
   ].filter(item => item.label.toLowerCase().includes(query.toLowerCase()))
@@ -175,7 +239,7 @@ function Inspector({ data, file, meta, onOpen, onValidate, native, validating, t
       </section>
       <section className="inspector-section"><div className="section-top"><h3>VALIDATION</h3><button className="text-button" onClick={onValidate} disabled={validating}>{validating ? 'Running…' : 'Run check'}</button></div>
         {valid === false ? <div className="inline-notice warning"><CircleAlert size={15} /> Review diagnostics</div> : <div className="inline-notice success"><CircleCheck size={15} /> Studio checks passing</div>}
-        {diagnostics.length > 0 && <ul className="diagnostics">{diagnostics.map((diagnostic, index) => <li key={index}><CircleAlert size={13} /> <span>{diagnostic.line ? 'Line ' + diagnostic.line + ' · ' : ''}{diagnostic.message}</span></li>)}</ul>}
+        {diagnostics.length > 0 && <ul className="diagnostics">{diagnostics.map((diagnostic, index) => <li key={index}><CircleAlert size={13} /> <span>{diagnostic.line ? 'Line ' + diagnostic.line + ' · ' : ''}{diagnostic.path && <code>{diagnostic.path} · </code>}{diagnostic.message}</span></li>)}</ul>}
         {native && <details open className="native-result"><summary>{native.ok ? 'OpenSpec validation passed' : 'OpenSpec found issues'}</summary><pre>{native.output}</pre></details>}
       </section>
       <section className="inspector-section"><h3>RELATED CHANGES</h3>{related.length ? related.map(item => <button key={item.path} className="relation-row" onClick={() => onOpen(item.path)}><span className="relation-icon"><GitPullRequest size={14} /></span><span><strong>{labelPath(item.change)}</strong><small>Delta specification</small></span><ArrowUpRight size={13} /></button>) : <p className="inspector-note">No active deltas for this document.</p>}</section>
@@ -194,12 +258,14 @@ export default function App() {
   const [mode, setMode] = useState<Mode>('structured')
   const [loaded, setLoaded] = useState<{ identity: string; file: FileSnapshot } | null>(null)
   const [drafts, setDrafts] = useState<Drafts>(() => readSetting('drafts', {}))
+  const persistedDrafts = useRef(drafts)
   const [theme, setTheme] = useState<'light' | 'dark'>(() => readSetting('theme', 'light'))
   const [sizes, setSizes] = useState(() => readSetting('panel-widths', { left: 252, right: 296 }))
   const [showInspector, setShowInspector] = useState(true)
   const [mobilePanel, setMobilePanel] = useState<'nav' | 'inspector' | null>(null)
   const [inspectTab, setInspectTab] = useState<'inspector' | 'activity'>('inspector')
   const [palette, setPalette] = useState<Palette | null>(null)
+  const [folderDialog, setFolderDialog] = useState(false)
   const [changeDialog, setChangeDialog] = useState('')
   const archiveReview = useRef<{ branch: string; change: string; revisions: ArchiveRevision[] } | null>(null)
   const [packet, setPacket] = useState('')
@@ -258,7 +324,7 @@ export default function App() {
     let refreshTimer: ReturnType<typeof setTimeout> | undefined
     let closed = false
     const connect = () => {
-      socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/events')
+      socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + workspaceUrl('/api/events'))
       socket.addEventListener('open', () => { setConnected(true); void refresh() })
       socket.addEventListener('message', () => {
         clearTimeout(refreshTimer)
@@ -298,7 +364,12 @@ export default function App() {
     setConflict(null)
   }, [identity, path])
 
-  useEffect(() => { writeSetting('drafts', Object.fromEntries(Object.entries(drafts).filter(([, draft]) => draft.steps[draft.cursor] !== draft.base.source))) }, [drafts])
+  const flushDrafts = useCallback(() => {
+    if (!persistDrafts(persistedDrafts.current, drafts)) return false
+    persistedDrafts.current = drafts
+    return true
+  }, [drafts])
+  useEffect(() => { flushDrafts() }, [flushDrafts])
   useEffect(() => { writeSetting('panel-widths', sizes) }, [sizes])
   useEffect(() => { document.documentElement.dataset.theme = theme; writeSetting('theme', theme) }, [theme])
   useEffect(() => {
@@ -322,6 +393,13 @@ export default function App() {
     setMobilePanel(null)
     setBranchMenu(false)
     setActionError('')
+  }
+
+  async function openFolder(folder: string) {
+    if (!flushDrafts()) throw new Error('Studio could not store your drafts in this browser. Save your edits before switching folders.')
+    const { id } = await request<{ id: string }>('/api/workspace/open', { folder })
+    if (id === workspaceId()) setFolderDialog(false)
+    else location.assign(workspaceUrl('/', id))
   }
 
   function changeSource(next: string) {
@@ -410,7 +488,7 @@ export default function App() {
 
   useEffect(() => {
     const shortcuts = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey)) return
+      if (folderDialog || !(event.metaKey || event.ctrlKey)) return
       const button = event.key.toLowerCase()
       if (button === 'k') { event.preventDefault(); setPalette('search') }
       if (button === 'p' && event.shiftKey) { event.preventDefault(); setPalette('commands') }
@@ -526,6 +604,7 @@ export default function App() {
     <div className="studio-main">
       <aside className="sidebar">
         <button className="repository-switch" onClick={() => navigate('overview')} title="Workspace overview"><span className="repo-icon"><FolderOpen size={18} /></span><span><strong>{workspace?.name ?? 'OpenSpec workspace'}</strong><small>Local repository</small></span><ChevronsUpDown size={14} /></button>
+        <button className="open-folder-button" onClick={() => setFolderDialog(true)} disabled={busy}><FolderOpen size={15} /> Open Folder</button>
         <nav aria-label="Repository navigation" className="sidebar-scroll">
           {section('workspace', 'Workspace', <ul className="workspace-nav">{navigation.map(item => <li key={item.view}><button className={view === item.view ? 'selected' : ''} onClick={() => navigate(item.view)} aria-current={view === item.view ? 'page' : undefined}><item.icon size={16} /><span>{item.label}</span></button></li>)}</ul>)}
           {section('capabilities', 'Capabilities', <CapabilityTree node={buildTree(files)} selected={view === 'document' ? path : ''} onOpen={onOpen} />)}
@@ -545,7 +624,7 @@ export default function App() {
           {view === 'changes' && <ChangeList files={files} onOpen={onOpen} onCreate={openCreate} />}
           {view === 'workflow' && <WorkflowList files={files} onOpen={onOpen} />}
           {view === 'traceability' && <TraceabilityView files={files} onOpen={onOpen} refreshKey={identity + refreshIndex} />}
-          {view === 'history' && <HistoryView files={files} onOpen={onOpen} refreshKey={identity + workspace.head + refreshIndex} />}
+          {view === 'history' && <HistoryView files={files} onOpen={onOpen} refreshKey={identity + workspace.head + refreshIndex} unversioned={workspace.branch === 'unversioned'} />}
           {view === 'activity' && <div className="workspace-view"><ViewHeading icon={<Activity size={22} />} title="Agent activity" detail="Writes, external edits, and synchronization events for this worktree." /><ActivityList items={workspace.activity} onOpen={onOpen} /></div>}
           {view === 'document' && path && <>
             <header className="document-header">
@@ -583,7 +662,8 @@ export default function App() {
     </div>
     <footer className="statusbar"><div className="status-left"><span><GitBranch size={13} /> {workspace ? liveBranch : '—'}</span><span><CircleDot size={13} />{files.filter(file => !file.valid).length} issues</span>{currentDrafts.length > 0 && <span>{currentDrafts.length} unsaved {currentDrafts.length === 1 ? 'draft' : 'drafts'}</span>}</div><div className="status-right">{view === 'document' && path && <span className="status-format">{/\.ya?ml$/.test(path) ? 'YAML' : 'Markdown'}</span>}<span><span className={'status-dot ' + (connected ? 'live' : '')} />{connected ? 'Watching files' : 'Reconnecting'}</span><span className="status-protocol">OpenSpec{workspace?.cliVersion ? ' ' + workspace.cliVersion : ''}</span></div></footer>
     {notice && <div className="toast" role="status"><CircleCheck size={17} />{notice}<IconButton label="Dismiss notification" onClick={() => setNotice('')}><X size={14} /></IconButton></div>}
-    {palette && <StudioPalette key={palette} mode={palette} files={files} onOpen={onOpen} onNavigate={navigate} onClose={() => setPalette(null)} onTheme={toggleTheme} onCreate={openCreate} />}
+    {palette && <StudioPalette key={palette} mode={palette} files={files} onOpen={onOpen} onNavigate={navigate} onClose={() => setPalette(null)} onTheme={toggleTheme} onCreate={openCreate} onFolder={() => { if (!actionGuard.current) setFolderDialog(true) }} />}
+    {folderDialog && <FolderDialog onOpen={openFolder} onClose={() => setFolderDialog(false)} />}
     {changeDialog && <Modal title={changeDialog === 'create' ? 'New change' : 'Archive change'} onClose={() => { if (!busy) setChangeDialog('') }}><form className="form-dialog" onSubmit={event => { event.preventDefault(); void changeAction() }}>
       <div className="dialog-heading"><h2>{changeDialog === 'create' ? 'New change' : 'Archive change'}</h2><IconButton label="Close dialog" onClick={() => setChangeDialog('')} type="button" disabled={busy}><X size={17} /></IconButton></div>
       {changeDialog === 'create' ? <label>Change name<input name="change-name" autoFocus value={newName} onChange={event => setNewName(event.target.value)} required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" placeholder="add-session-reporting" /><small>Use lowercase words separated by hyphens.</small></label> : <p>Archive <strong>{change}</strong> with the native CLI. OpenSpec will validate the change and apply its specification deltas.</p>}
