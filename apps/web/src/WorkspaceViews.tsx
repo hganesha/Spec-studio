@@ -110,23 +110,75 @@ export function WorkflowList({ files, onOpen }: { files: FileMeta[]; onOpen: Ope
   </div>
 }
 
-export function HistoryView({ files, onOpen, refreshKey, unversioned }: { files: FileMeta[]; onOpen: OpenFile; refreshKey: string; unversioned: boolean }) {
-  const [history, setHistory] = useState<HistoryData>()
+function CommitDiff({ commit, path }: { commit: string; path?: string }) {
+  const [diff, setDiff] = useState<string>()
   const [error, setError] = useState('')
   useEffect(() => {
     const abort = new AbortController()
-    request<HistoryData>('/api/history', undefined, abort.signal).then(data => { setHistory(data); setError('') }).catch(reason => { if (!abort.signal.aborted) setError(String(reason.message)) })
+    const query = new URLSearchParams({ commit })
+    if (path) query.set('path', path)
+    request<{ diff: string }>('/api/history/diff?' + query, undefined, abort.signal)
+      .then(data => { if (!abort.signal.aborted) setDiff(data.diff) })
+      .catch(reason => { if (!abort.signal.aborted) setError(reason.message) })
     return () => abort.abort()
-  }, [refreshKey])
-  return <div className="workspace-view"><ViewHeading icon={<GitCommitHorizontal size={22} />} title="Git history" detail="Repository commits and archived OpenSpec changes." />
+  }, [commit, path])
+
+  if (error) return <p className="inline-notice warning" role="alert">{error}</p>
+  if (diff === undefined) return <p className="inline-notice" role="status">Reading changes…</p>
+  if (!diff) return <p className="inline-notice">No changes to display for these files.</p>
+  return <pre className="history-diff" aria-label="Commit diff" tabIndex={0}><code>{diff.split('\n').map((line, index) => {
+    const change = line.startsWith('+') && !line.startsWith('+++ ') ? 'added'
+      : line.startsWith('-') && !line.startsWith('--- ') ? 'removed' : undefined
+    return <span className={change} key={index}>{line}{'\n'}</span>
+  })}</code></pre>
+}
+
+export function HistoryView({ files, onOpen, refreshKey, unversioned, path, onAllFiles }: {
+  files: FileMeta[]; onOpen: OpenFile; refreshKey: string; unversioned: boolean; path?: string; onAllFiles: () => void
+}) {
+  const [history, setHistory] = useState<HistoryData>()
+  const [page, setPage] = useState(0)
+  const [selectedCommit, setSelectedCommit] = useState('')
+  const [error, setError] = useState('')
+  useEffect(() => {
+    const abort = new AbortController()
+    const query = new URLSearchParams({ page: String(page) })
+    if (path) query.set('path', path)
+    request<HistoryData>('/api/history?' + query, undefined, abort.signal)
+      .then(data => { if (!abort.signal.aborted) { setHistory(data); setError('') } })
+      .catch(reason => { if (!abort.signal.aborted) setError(reason.message) })
+    return () => abort.abort()
+  }, [refreshKey, page, path])
+
+  function goToPage(next: number) {
+    setSelectedCommit('')
+    setHistory(undefined)
+    setError('')
+    setPage(next)
+  }
+
+  return <div className="workspace-view"><ViewHeading icon={<GitCommitHorizontal size={22} />} title="Git history"
+    detail={path ?? 'Repository commits and archived OpenSpec changes.'}
+    actions={path && <button className="button" onClick={onAllFiles}>All OpenSpec files</button>} />
     {error && <div role="alert" className="inline-notice warning"><CircleAlert size={17} />{error}</div>}
     {!history && !error && <p className="muted">Reading Git history…</p>}
     {history && <>
-      <section className="view-section"><h2>Commits</h2>{history.commits.length ? <div className="row-list">{history.commits.map(commit => <div key={commit.hash} className="data-row"><GitCommitHorizontal size={17} /><div><strong>{commit.subject}</strong><small>{commit.author} · {shortDate(commit.date)}</small></div><code title={commit.hash}>{commit.shortHash}</code></div>)}</div> : unversioned ? <Empty title="Git history is unavailable" detail="This folder has no Git history. A Git checkout contains the commit history." /> : <Empty title="No commits yet" />}</section>
-      <section className="view-section"><h2>Archived changes ({history.archived.length})</h2>{history.archived.length ? history.archived.map(change => {
+      <section className="view-section"><h2>Commits</h2>
+        {history.commits.length ? <div className="row-list">{history.commits.map(commit => <div className="history-commit" key={commit.hash}>
+          <button className="data-row" aria-expanded={selectedCommit === commit.hash} onClick={() => setSelectedCommit(selected => selected === commit.hash ? '' : commit.hash)}>
+            <GitCommitHorizontal size={17} /><div><strong>{commit.subject}</strong><small>{commit.author} · {shortDate(commit.date)}</small></div><code title={commit.hash}>{commit.shortHash}</code>
+          </button>
+          {selectedCommit === commit.hash && <CommitDiff key={commit.hash} commit={commit.hash} path={path} />}
+        </div>)}</div> : unversioned ? <Empty title="Git history is unavailable" detail="This folder has no Git history. A Git checkout contains the commit history." /> : <Empty title={path ? 'No commits for this document' : 'No commits yet'} />}
+        {(page > 0 || history.hasMore) && <div className="history-pagination">
+          <button className="button" disabled={page === 0} onClick={() => goToPage(page - 1)}>Newer commits</button>
+          <button className="button" disabled={!history.hasMore} onClick={() => goToPage(page + 1)}>Older commits</button>
+        </div>}
+      </section>
+      {!path && <section className="view-section"><h2>Archived changes ({history.archived.length})</h2>{history.archived.length ? history.archived.map(change => {
         const artifacts = files.filter(file => file.path.startsWith(change.path.replace(/\/$/, '') + '/'))
         return <details className="archive-item" key={change.id}><summary><Archive size={17} />{labelPath(change.id)} <small>{change.id}</small></summary><div className="row-list">{artifacts.map(file => <button key={file.path} className="data-row" onClick={() => onOpen(file.path)}><FileText size={16} /><div><strong>{titleOf(file.path)}</strong><small>{file.path}</small></div><ArrowDownRight size={15} /></button>)}</div></details>
-      }) : <Empty title="No archived changes" />}</section>
+      }) : <Empty title="No archived changes" />}</section>}
     </>}
   </div>
 }

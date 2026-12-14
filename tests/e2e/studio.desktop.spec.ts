@@ -48,8 +48,9 @@ test('opens a different folder, scopes live edits, and restores the original dra
     await dialog.getByRole('button', { name: 'second-project', exact: true }).click();
     await dialog.getByRole('button', { name: 'openspec', exact: true }).click();
     await dialog.getByRole('button', { name: 'Open', exact: true }).click();
-    await expect(page.getByTitle('Workspace overview')).toContainText('second-project');
-    await expect(otherTab.getByTitle('Workspace overview')).toContainText('openops-platform');
+    const switcher = page.getByRole('combobox', { name: 'Workspace' });
+    await expect(switcher.locator('option:checked')).toHaveText('second-project');
+    await expect(otherTab.getByRole('combobox', { name: 'Workspace' }).locator('option:checked')).toHaveText('openops-platform');
     await expect(page.getByText('Live sync', { exact: true })).toBeVisible();
 
     const secondSource = await openSource(page);
@@ -63,10 +64,35 @@ test('opens a different folder, scopes live edits, and restores the original dra
     expect(await readFile(join(second, sessionPath), 'utf8')).toBe(editedSecond);
     expect(await studio.read(sessionPath)).toBe(original);
 
-    await page.goto(studio.url);
+    await page.reload();
+    await expect(switcher.locator('option:checked')).toHaveText('second-project');
+    await page.route(/\/api\/workspaces(?:\?|$)/, route => route.fulfill({ json: { workspaces: [] } }));
+    await switcher.selectOption({ label: 'openops-platform' });
+    await expect(switcher.locator('option:checked')).toHaveText('openops-platform');
+    await expect(switcher.getByRole('option', { name: 'second-project', exact: true })).toHaveCount(1);
     await expect(await openSource(page)).toHaveValue(draft);
     await otherTab.close();
   } finally { await rm(dirname(copy), { recursive: true, force: true }); }
+});
+
+test('shows a document’s committed changes and lets the user return to workspace history', async ({ page, studio }) => {
+  await openSession(page, studio.url);
+  const original = await studio.read(sessionPath);
+  await studio.write(sessionPath, original.replace(initialBody, revisedBody));
+  await studio.git('add', sessionPath);
+  await studio.git('commit', '-m', 'Clarify session requirements');
+  await studio.write(taskPath, (await studio.read(taskPath)) + '\n<!-- Track implementation separately. -->\n');
+  await studio.git('add', taskPath);
+  await studio.git('commit', '-m', 'Track implementation separately');
+
+  await page.getByRole('button', { name: 'View document history' }).click();
+  await page.getByRole('button', { name: /Clarify session requirements/ }).click();
+  const diff = page.getByLabel('Commit diff');
+  await expect(diff).toContainText('-' + initialBody);
+  await expect(diff).toContainText('+' + revisedBody);
+  await expect(page.getByRole('button', { name: /Track implementation separately/ })).toHaveCount(0);
+  await page.getByRole('button', { name: 'All OpenSpec files', exact: true }).click();
+  await expect(page.getByRole('button', { name: /Track implementation separately/ })).toBeVisible();
 });
 
 test('shows project validation and explains missing Git history for a downloaded workspace', async ({ page, studio }) => {

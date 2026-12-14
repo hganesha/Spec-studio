@@ -42,6 +42,12 @@ export interface WorkspaceData {
   activity: Activity[]
 }
 
+export interface WorkspaceChoice {
+  folder: string
+  name: string
+  demo: boolean
+}
+
 export type EditorMode = 'structured' | 'source' | 'canvas'
 
 export interface EditorProps {
@@ -63,6 +69,7 @@ export interface Commit {
 
 export interface HistoryData {
   commits: Commit[]
+  hasMore: boolean
   archived: { id: string; path: string }[]
 }
 

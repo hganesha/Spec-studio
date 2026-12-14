@@ -1,10 +1,10 @@
 import { Activity, Archive, ArrowUp, ArrowUpRight, BookOpen, Braces, Check, ChevronDown, ChevronRight, ChevronsUpDown, CircleAlert, CircleCheck, CircleDot, Command, Copy, FileCode2, FileText, Folder, FolderOpen, GitBranch, GitCommitHorizontal, GitPullRequest, History, LayoutGrid, Link2, ListTree, Moon, Network, PanelLeft, PanelRight, Plus, Redo2, Search, Sun, Undo2, Workflow, X } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
-import type { EditorMode, FileMeta, FileSnapshot, NativeResult, SearchResult, WorkspaceData } from './contracts.ts'
+import type { EditorMode, FileMeta, FileSnapshot, NativeResult, SearchResult, WorkspaceChoice, WorkspaceData } from './contracts.ts'
 import Editor from './Editor.tsx'
 import { ActivityList, ChangeList, Empty, HistoryView, Overview, TraceabilityView, ViewHeading, WorkflowList } from './WorkspaceViews.tsx'
-import { capabilityOf, changeOf, changesIn, draftId, fileName, labelPath, persistDrafts, readSetting, request, RequestError, titleOf, workspaceId, workspaceKey, workspaceUrl, writeSetting } from './workspace-ui.ts'
+import { capabilityOf, changeOf, changesIn, draftId, fileName, labelPath, persistDrafts, readSetting, rememberedWorkspaces, rememberWorkspaces, request, RequestError, titleOf, workspaceId, workspaceKey, workspaceUrl, writeSetting } from './workspace-ui.ts'
 import type { Drafts } from './workspace-ui.ts'
 import { archiveRevisions } from '../../../packages/spec/archive-plan.ts'
 import type { ArchiveRevision } from '../../../packages/spec/archive-plan.ts'
@@ -253,6 +253,10 @@ function Inspector({ data, file, meta, onOpen, onValidate, native, validating, t
 
 export default function App() {
   const [workspace, setWorkspace] = useState<WorkspaceData | null>(null)
+  const [workspaceChoices, setWorkspaceChoices] = useState(rememberedWorkspaces)
+  const [workspaceError, setWorkspaceError] = useState('')
+  const [switching, setSwitching] = useState(false)
+  const [historyPath, setHistoryPath] = useState<string>()
   const [path, setPath] = useState('')
   const [view, setView] = useState<View>('document')
   const [mode, setMode] = useState<Mode>('structured')
@@ -288,6 +292,10 @@ export default function App() {
   const actionGuard = useRef(false)
 
   const files = workspace?.files ?? emptyWorkspaceFiles
+  const currentFolder = workspace?.worktree ?? ''
+  const choices = new Map(workspaceChoices.map(choice => [choice.folder, choice]))
+  if (currentFolder && workspace) choices.set(currentFolder, { folder: currentFolder, name: workspace.name, demo: !!workspace.demo })
+  const workspaceOptions = [...choices.values()].sort((a, b) => a.name.localeCompare(b.name) || a.folder.localeCompare(b.folder))
   const identity = workspace ? workspaceKey(workspace) : ''
   const selected = files.find(file => file.path === path)
   const snapshot = selected && loaded?.identity === identity && loaded.file.path === path ? loaded.file : null
@@ -317,7 +325,25 @@ export default function App() {
     }
   }, [])
 
+  const refreshWorkspaceChoices = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const { workspaces } = await request<{ workspaces: WorkspaceChoice[] }>('/api/workspaces', undefined, signal)
+      if (!signal?.aborted) setWorkspaceChoices([...rememberWorkspaces(workspaces), ...workspaces.filter(choice => choice.demo)])
+    } catch {
+      // Keep saved folders available if the local workspace list cannot be loaded.
+    }
+  }, [])
+
   useEffect(() => { void refresh() }, [refresh])
+  useEffect(() => {
+    const abort = new AbortController()
+    void refreshWorkspaceChoices(abort.signal)
+    const sync = (event: StorageEvent) => {
+      if (event.key === 'openspec-studio:workspaces') void refreshWorkspaceChoices(abort.signal)
+    }
+    window.addEventListener('storage', sync)
+    return () => { abort.abort(); window.removeEventListener('storage', sync) }
+  }, [refreshWorkspaceChoices])
   useEffect(() => {
     let socket: WebSocket
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -389,6 +415,7 @@ export default function App() {
   }, [])
 
   function navigate(next: View) {
+    if (next === 'history') setHistoryPath(undefined)
     setView(next)
     setMobilePanel(null)
     setBranchMenu(false)
@@ -396,10 +423,21 @@ export default function App() {
   }
 
   async function openFolder(folder: string) {
-    if (!flushDrafts()) throw new Error('Studio could not store your drafts in this browser. Save your edits before switching folders.')
-    const { id } = await request<{ id: string }>('/api/workspace/open', { folder })
-    if (id === workspaceId()) setFolderDialog(false)
-    else location.assign(workspaceUrl('/', id))
+    if (actionGuard.current) return
+    actionGuard.current = true
+    setSwitching(true)
+    setWorkspaceError('')
+    try {
+      if (!flushDrafts()) throw new Error('Studio could not store your drafts in this browser. Save your edits before switching folders.')
+      const opened = await request<WorkspaceChoice & { id: string }>('/api/workspace/open', { folder })
+      const { id, ...choice } = opened
+      rememberWorkspaces([choice])
+      if (id === workspaceId()) setFolderDialog(false)
+      else location.assign(workspaceUrl('/', id))
+    } finally {
+      actionGuard.current = false
+      setSwitching(false)
+    }
   }
 
   function changeSource(next: string) {
@@ -603,8 +641,20 @@ export default function App() {
 
     <div className="studio-main">
       <aside className="sidebar">
-        <button className="repository-switch" onClick={() => navigate('overview')} title="Workspace overview"><span className="repo-icon"><FolderOpen size={18} /></span><span><strong>{workspace?.name ?? 'OpenSpec workspace'}</strong><small>Local repository</small></span><ChevronsUpDown size={14} /></button>
-        <button className="open-folder-button" onClick={() => setFolderDialog(true)} disabled={busy}><FolderOpen size={15} /> Open Folder</button>
+        <div className="repository-switch">
+          <span className="repo-icon"><FolderOpen size={18} /></span>
+          <select aria-label="Workspace" title={currentFolder || 'Select workspace'} value={currentFolder} disabled={busy || switching}
+            onFocus={() => void refreshWorkspaceChoices()}
+            onChange={event => { void openFolder(event.target.value).catch(reason => setWorkspaceError(reason.message)) }}>
+            {!currentFolder && <option value="" disabled>Select workspace</option>}
+            {workspaceOptions.map(choice => <option key={choice.folder} value={choice.folder} title={choice.folder}>
+              {workspaceOptions.some(other => other.folder !== choice.folder && other.name === choice.name) ? `${choice.name} (${choice.folder})` : choice.name}
+            </option>)}
+          </select>
+          <ChevronsUpDown size={14} aria-hidden="true" />
+        </div>
+        <button className="open-folder-button" onClick={() => setFolderDialog(true)} disabled={busy || switching}><FolderOpen size={15} /> Open Folder</button>
+        {workspaceError && <p className="workspace-switch-error" role="alert">{workspaceError}</p>}
         <nav aria-label="Repository navigation" className="sidebar-scroll">
           {section('workspace', 'Workspace', <ul className="workspace-nav">{navigation.map(item => <li key={item.view}><button className={view === item.view ? 'selected' : ''} onClick={() => navigate(item.view)} aria-current={view === item.view ? 'page' : undefined}><item.icon size={16} /><span>{item.label}</span></button></li>)}</ul>)}
           {section('capabilities', 'Capabilities', <CapabilityTree node={buildTree(files)} selected={view === 'document' ? path : ''} onOpen={onOpen} />)}
@@ -624,7 +674,8 @@ export default function App() {
           {view === 'changes' && <ChangeList files={files} onOpen={onOpen} onCreate={openCreate} />}
           {view === 'workflow' && <WorkflowList files={files} onOpen={onOpen} />}
           {view === 'traceability' && <TraceabilityView files={files} onOpen={onOpen} refreshKey={identity + refreshIndex} />}
-          {view === 'history' && <HistoryView files={files} onOpen={onOpen} refreshKey={identity + workspace.head + refreshIndex} unversioned={workspace.branch === 'unversioned'} />}
+          {view === 'history' && <HistoryView key={historyPath ?? 'workspace'} files={files} onOpen={onOpen} path={historyPath}
+            onAllFiles={() => setHistoryPath(undefined)} refreshKey={identity + workspace.head + refreshIndex} unversioned={workspace.branch === 'unversioned'} />}
           {view === 'activity' && <div className="workspace-view"><ViewHeading icon={<Activity size={22} />} title="Agent activity" detail="Writes, external edits, and synchronization events for this worktree." /><ActivityList items={workspace.activity} onOpen={onOpen} /></div>}
           {view === 'document' && path && <>
             <header className="document-header">
@@ -638,6 +689,7 @@ export default function App() {
                 <ModeButtons mode={realEditorMode} onMode={setMode} canvas={!!capability} />
                 <div className="document-actions">
                   {dirty && <span className="dirty-indicator"><i /> Unsaved</span>}
+                  <IconButton label="View document history" onClick={() => { navigate('history'); setHistoryPath(path) }}><History size={15} /></IconButton>
                   <IconButton label="Undo" disabled={!draft?.cursor || busy} onClick={() => stepDraft(-1)}><Undo2 size={15} /></IconButton>
                   <IconButton label="Redo" disabled={!draft || draft.cursor >= draft.steps.length - 1 || busy} onClick={() => stepDraft(1)}><Redo2 size={15} /></IconButton>
                   <button className="button primary save-button" disabled={!dirty || !snapshot || busy} onClick={() => void save()}><Check size={15} /> {busy ? 'Saving…' : 'Save'}</button>
